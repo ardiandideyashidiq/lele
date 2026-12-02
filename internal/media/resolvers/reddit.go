@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/ardiandideyashidiq/lele/internal/media"
@@ -14,10 +15,13 @@ import (
 )
 
 var (
-	redditHostRe     = regexp.MustCompile(`(?i)^https?://(?:(?:www|old|new|m|v|i)\.)?(?:reddit|redd|rxddit|vxreddit)\.(?:com|it)/`)
-	redditMirrorRe   = regexp.MustCompile(`(?i)^(https?://)(?:www\.)?(?:rxddit|vxreddit)\.com/`)
-	redditCommentsRe = regexp.MustCompile(`(?i)/comments/([a-z0-9]+)(?:[/?#]|$)`)
-	ogMetaRe         = regexp.MustCompile(`(?i)<meta[^>]+property=["'](og:[^"']+)["'][^>]+content=["']([^"']*)["']`)
+	redditHostRe       = regexp.MustCompile(`(?i)^https?://(?:(?:www|old|new|m|v|i)\.)?(?:reddit|redd|rxddit|vxreddit)\.(?:com|it)/`)
+	redditMirrorRe     = regexp.MustCompile(`(?i)^(https?://)(?:www\.)?(?:rxddit|vxreddit)\.com/`)
+	redditCommentsRe   = regexp.MustCompile(`(?i)/comments/([a-z0-9]+)(?:[/?#]|$)`)
+	ogMetaRe           = regexp.MustCompile(`(?i)<meta[^>]+property=["'](og:[^"']+)["'][^>]+content=["']([^"']*)["']`)
+	vxAuthorSubRe      = regexp.MustCompile(`(?i)(u/[^\s-]+)\s+on\s+(r/[^\s-]+)`)
+	vxLikesRe          = regexp.MustCompile(`⬆️\s*([\d,.]+[KkMm]?)`)
+	vxCommentsRe       = regexp.MustCompile(`💬\s*([\d,.]+[KkMm]?)`)
 )
 
 const (
@@ -39,7 +43,13 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 	m := redditCommentsRe.FindStringSubmatch(u)
 	if len(m) < 2 {
 		// Expand /s/ share links or redd.it shortlinks using Firefox TLS SSR client.
-		if expResp, expErr := rctx.Client.GetSSR(ctx, u, nil); expErr == nil {
+		var expHeaders map[string]string
+		if rctx != nil && rctx.Cookies != nil {
+			if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformReddit)); cookieHdr != "" {
+				expHeaders = map[string]string{"Cookie": cookieHdr}
+			}
+		}
+		if expResp, expErr := rctx.Client.GetSSR(ctx, u, expHeaders); expErr == nil {
 			if expResp.URL != "" {
 				m = redditCommentsRe.FindStringSubmatch(expResp.URL)
 			}
@@ -63,8 +73,10 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		"User-Agent": redditUA,
 		"Accept":     "application/json",
 	}
-	if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformReddit)); cookieHdr != "" {
-		headers["Cookie"] = cookieHdr
+	if rctx != nil && rctx.Cookies != nil {
+		if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformReddit)); cookieHdr != "" {
+			headers["Cookie"] = cookieHdr
+		}
 	}
 
 	resp, err := rctx.Client.Get(ctx, endpoint, headers)
@@ -94,15 +106,88 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 
 	post := listings[0].Data.Children[0].Data
 	title, _ := post["title"].(string)
+	selftext, _ := post["selftext"].(string)
+
+	items := extractRedditMedia(post, postID)
+
+	// Crosspost fallback: if the crosspost itself carries no media, inspect crosspost_parent_list[0].
+	if parents, ok := post["crosspost_parent_list"].([]any); ok && len(parents) > 0 {
+		if parent, ok := parents[0].(map[string]any); ok {
+			if len(items) == 0 {
+				items = extractRedditMedia(parent, postID)
+			}
+			if selftext == "" {
+				selftext, _ = parent["selftext"].(string)
+			}
+		}
+	}
+
+	// Fallback to vxreddit OpenGraph if JSON had no media
+	if len(items) == 0 {
+		if fb, fbErr := resolveVxRedditOG(ctx, rctx, rawURL, postID); fbErr == nil {
+			return fb, nil
+		}
+		return nil, media.ErrNoMedia
+	}
+
+	author, _ := post["author"].(string)
+	sub, _ := post["subreddit"].(string)
+	switch {
+	case sub != "" && author != "":
+		author = fmt.Sprintf("r/%s · u/%s", sub, author)
+	case author != "":
+		author = "u/" + author
+	case sub != "":
+		author = "r/" + sub
+	}
+
+	ups, _ := post["ups"].(float64)
+	if ups == 0 {
+		ups, _ = post["score"].(float64)
+	}
+	numComments, _ := post["num_comments"].(float64)
+	numCrossposts, _ := post["num_crossposts"].(float64)
+	viewCount, _ := post["view_count"].(float64)
+
+	return &media.MediaResult{
+		Platform:    media.PlatformReddit,
+		SourceURL:   rawURL,
+		Resolver:    "reddit-json",
+		Title:       extractors.CleanCaption(title),
+		Author:      author,
+		Caption:     extractors.CleanCaption(title),
+		Description: extractors.CleanCaption(selftext),
+		Stats: media.MediaStats{
+			Likes:    int64(ups),
+			Comments: int64(numComments),
+			Shares:   int64(numCrossposts),
+			Views:    int64(viewCount),
+		},
+		Items: items,
+	}, nil
+}
+
+func extractRedditMedia(post map[string]any, postID string) []media.MediaItem {
 	var items []media.MediaItem
 
-	// 1. Reddit hosted video
-	if sm := digMap(post, "secure_media", "reddit_video"); sm != nil {
-		if fb, ok := sm["fallback_url"].(string); ok && strings.HasPrefix(fb, "http") {
+	// 1. Reddit hosted video (secure_media, media, or preview.reddit_video_preview)
+	rv := digMap(post, "secure_media", "reddit_video")
+	if rv == nil {
+		rv = digMap(post, "media", "reddit_video")
+	}
+	if rv == nil {
+		rv = digMap(post, "preview", "reddit_video_preview")
+	}
+	if rv != nil {
+		if fb, ok := rv["fallback_url"].(string); ok && strings.HasPrefix(fb, "http") {
+			w, _ := rv["width"].(float64)
+			h, _ := rv["height"].(float64)
 			items = append(items, media.MediaItem{
 				Kind:     media.KindVideo,
 				URL:      html.UnescapeString(fb),
 				Filename: fmt.Sprintf("reddit_%s.mp4", postID),
+				Width:    int(w),
+				Height:   int(h),
 			})
 		}
 	}
@@ -136,18 +221,31 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 				if src == nil {
 					continue
 				}
+				kind := media.KindImage
+				ext := "jpg"
 				u, _ := src["u"].(string)
 				if u == "" {
-					u, _ = src["gif"].(string)
+					if mp4, ok := src["mp4"].(string); ok && mp4 != "" {
+						u = mp4
+						kind = media.KindVideo
+						ext = "mp4"
+					} else {
+						u, _ = src["gif"].(string)
+						ext = "gif"
+					}
 				}
 				u = html.UnescapeString(u)
 				if !strings.HasPrefix(u, "http") {
 					continue
 				}
+				w, _ := src["x"].(float64)
+				h, _ := src["y"].(float64)
 				items = append(items, media.MediaItem{
-					Kind:     media.KindImage,
+					Kind:     kind,
 					URL:      u,
-					Filename: fmt.Sprintf("reddit_%s_%02d.jpg", postID, len(items)),
+					Filename: fmt.Sprintf("reddit_%s_%02d.%s", postID, len(items), ext),
+					Width:    int(w),
+					Height:   int(h),
 				})
 				if len(items) >= 10 {
 					break
@@ -158,9 +256,22 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 
 	// 3. Direct image/video URL
 	if len(items) == 0 {
-		if direct, ok := post["url_overridden_by_dest"].(string); ok && strings.HasPrefix(direct, "http") {
+		direct, _ := post["url_overridden_by_dest"].(string)
+		if direct == "" {
+			direct, _ = post["url"].(string)
+		}
+		if strings.HasPrefix(direct, "http") {
 			lower := strings.ToLower(direct)
-			if strings.Contains(lower, ".jpg") || strings.Contains(lower, ".jpeg") || strings.Contains(lower, ".png") || strings.Contains(lower, ".gif") {
+			switch {
+			case strings.Contains(lower, ".mp4"):
+				items = append(items, media.MediaItem{
+					Kind:     media.KindVideo,
+					URL:      html.UnescapeString(direct),
+					Filename: fmt.Sprintf("reddit_%s.mp4", postID),
+				})
+			case strings.Contains(lower, ".jpg"), strings.Contains(lower, ".jpeg"),
+				strings.Contains(lower, ".png"), strings.Contains(lower, ".gif"),
+				strings.Contains(lower, ".webp"):
 				items = append(items, media.MediaItem{
 					Kind:     media.KindImage,
 					URL:      html.UnescapeString(direct),
@@ -177,10 +288,14 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 				if first, ok := imgs[0].(map[string]any); ok {
 					if src := digMap(first, "source"); src != nil {
 						if u, ok := src["url"].(string); ok && strings.HasPrefix(u, "http") {
+							w, _ := src["width"].(float64)
+							h, _ := src["height"].(float64)
 							items = append(items, media.MediaItem{
 								Kind:     media.KindImage,
 								URL:      html.UnescapeString(u),
 								Filename: fmt.Sprintf("reddit_%s.jpg", postID),
+								Width:    int(w),
+								Height:   int(h),
 							})
 						}
 					}
@@ -189,39 +304,7 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		}
 	}
 
-	// 5. Fallback to vxreddit OpenGraph if JSON had no media
-	if len(items) == 0 {
-		if fb, fbErr := resolveVxRedditOG(ctx, rctx, rawURL, postID); fbErr == nil {
-			return fb, nil
-		}
-		return nil, media.ErrNoMedia
-	}
-
-	author, _ := post["author"].(string)
-	sub, _ := post["subreddit"].(string)
-	if sub != "" && author != "" {
-		author = fmt.Sprintf("r/%s · u/%s", sub, author)
-	} else if author != "" {
-		author = "u/" + author
-	}
-	selftext, _ := post["selftext"].(string)
-	ups, _ := post["ups"].(float64)
-	numComments, _ := post["num_comments"].(float64)
-
-	return &media.MediaResult{
-		Platform:    media.PlatformReddit,
-		SourceURL:   rawURL,
-		Resolver:    "reddit-json",
-		Title:       extractors.CleanCaption(title),
-		Author:      author,
-		Caption:     extractors.CleanCaption(title),
-		Description: extractors.CleanCaption(selftext),
-		Stats: media.MediaStats{
-			Likes:    int64(ups),
-			Comments: int64(numComments),
-		},
-		Items: items,
-	}, nil
+	return items
 }
 
 func resolveVxRedditOG(ctx context.Context, rctx *registry.ResolveContext, rawURL, postID string) (*media.MediaResult, error) {
@@ -258,12 +341,52 @@ func resolveVxRedditOG(ctx context.Context, rctx *registry.ResolveContext, rawUR
 	}
 
 	title := extractors.CleanCaption(og["og:title"])
+	desc := extractors.CleanCaption(og["og:description"])
+	siteName := og["og:site_name"]
+
+	var author string
+	if am := vxAuthorSubRe.FindStringSubmatch(siteName); len(am) >= 3 {
+		author = fmt.Sprintf("%s · %s", am[2], am[1])
+	}
+	var stats media.MediaStats
+	if lm := vxLikesRe.FindStringSubmatch(siteName); len(lm) >= 2 {
+		stats.Likes = parseCompactCount(lm[1])
+	}
+	if cm := vxCommentsRe.FindStringSubmatch(siteName); len(cm) >= 2 {
+		stats.Comments = parseCompactCount(cm[1])
+	}
+
 	return &media.MediaResult{
-		Platform:  media.PlatformReddit,
-		SourceURL: rawURL,
-		Resolver:  "vxreddit-og",
-		Title:     title,
-		Caption:   title,
-		Items:     items,
+		Platform:    media.PlatformReddit,
+		SourceURL:   rawURL,
+		Resolver:    "vxreddit-og",
+		Title:       title,
+		Author:      author,
+		Caption:     title,
+		Description: desc,
+		Stats:       stats,
+		Items:       items,
 	}, nil
+}
+
+func parseCompactCount(s string) int64 {
+	s = strings.TrimSpace(strings.ReplaceAll(s, ",", ""))
+	if s == "" {
+		return 0
+	}
+	mult := 1.0
+	last := s[len(s)-1]
+	switch last {
+	case 'K', 'k':
+		mult = 1e3
+		s = s[:len(s)-1]
+	case 'M', 'm':
+		mult = 1e6
+		s = s[:len(s)-1]
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0
+	}
+	return int64(v * mult)
 }

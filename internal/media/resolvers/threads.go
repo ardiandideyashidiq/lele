@@ -125,13 +125,28 @@ func (ThreadsResolver) Resolve(ctx context.Context, rctx *registry.ResolveContex
 	for _, mm := range ogMetaRe.FindAllStringSubmatch(string(resp.Body), -1) {
 		og[strings.ToLower(mm[1])] = html.UnescapeString(mm[2])
 	}
-	if img := og["og:image"]; strings.HasPrefix(img, "http") {
+	var ogItems []media.MediaItem
+	if v := og["og:video"]; strings.HasPrefix(v, "http") {
+		ogItems = append(ogItems, media.MediaItem{
+			Kind: media.KindVideo, URL: v, Filename: "threads_video.mp4", Headers: referer,
+		})
+	} else if img := og["og:image"]; strings.HasPrefix(img, "http") && !strings.Contains(img, "static.cdninstagram.com/rsrc.php") {
+		ogItems = append(ogItems, media.MediaItem{
+			Kind: media.KindImage, URL: img, Filename: "threads_photo.jpg", Headers: referer,
+		})
+	}
+	if len(ogItems) > 0 {
+		author := ""
+		if m := igOGTitleAtRe.FindStringSubmatch(og["og:title"]); len(m) == 2 {
+			author = "@" + m[1]
+		}
 		return &media.MediaResult{
-			Platform: media.PlatformThreads, SourceURL: rawURL, Resolver: "threads-og",
-			Caption: extractors.CleanCaption(og["og:description"]),
-			Items: []media.MediaItem{{
-				Kind: media.KindImage, URL: img, Filename: "threads_photo.jpg", Headers: referer,
-			}},
+			Platform:  media.PlatformThreads,
+			SourceURL: rawURL,
+			Resolver:  "threads-og",
+			Author:    author,
+			Caption:   extractors.CleanCaption(og["og:description"]),
+			Items:     ogItems,
 		}, nil
 	}
 

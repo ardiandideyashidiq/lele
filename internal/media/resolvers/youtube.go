@@ -17,7 +17,7 @@ import (
 
 var (
 	ytHostRe = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)/`)
-	ytIDRe   = regexp.MustCompile(`(?:v=|/shorts/|/embed/|youtu\.be/)([A-Za-z0-9_-]{11})`)
+	ytIDRe   = regexp.MustCompile(`(?:v=|/shorts/|/embed/|/live/|youtu\.be/)([A-Za-z0-9_-]{11})`)
 )
 
 // ytFetcher abstracts kkdai/youtube/v2 so unit tests stay 100% offline.
@@ -95,12 +95,16 @@ func (y YouTubeResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 	}
 
 	title := extractors.CleanCaption(video.Title)
+	author := video.Author
+	if author == "" {
+		author = video.ChannelHandle
+	}
 	return &media.MediaResult{
 		Platform:    media.PlatformYouTube,
 		SourceURL:   rawURL,
 		Resolver:    "youtube-kkdai",
 		Title:       title,
-		Author:      video.Author,
+		Author:      author,
 		Caption:     title,
 		Description: extractors.CleanCaption(video.Description),
 		Stats: media.MediaStats{

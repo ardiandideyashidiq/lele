@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	igHostRe   = regexp.MustCompile(`(?i)^https?://(?:[a-z0-9-]+\.)*(?:instagram|ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
-	igMirrorRe = regexp.MustCompile(`(?i)^(https?://)(?:[a-z0-9-]+\.)*(?:ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
+	igHostRe      = regexp.MustCompile(`(?i)^https?://(?:[a-z0-9-]+\.)*(?:instagram|ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
+	igMirrorRe    = regexp.MustCompile(`(?i)^(https?://)(?:[a-z0-9-]+\.)*(?:ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
+	igOGStatsRe   = regexp.MustCompile(`(?i)^([\d.,]+\s*[KMBkmb]?)\s+likes?,\s+([\d.,]+\s*[KMBkmb]?)\s+comments?\s*-\s*([^\s]+)\s+on\s+[^:]+:\s*"?([\s\S]*?)"?$`)
+	igOGTitleAtRe = regexp.MustCompile(`\(@([A-Za-z0-9._]+)\)`)
 )
 
 // InstagramResolver resolves Instagram reels, photos, and carousels via early-abort embedded JSON.
@@ -149,7 +151,7 @@ func parseInstagramOG(body []byte, rawURL, via string) *media.MediaResult {
 		items = append(items, media.MediaItem{
 			Kind: media.KindVideo, URL: v, Filename: "instagram_reel.mp4", Headers: referer,
 		})
-	} else if img := og["og:image"]; strings.HasPrefix(img, "http") {
+	} else if img := og["og:image"]; strings.HasPrefix(img, "http") && !strings.Contains(img, "static.cdninstagram.com/rsrc.php") {
 		items = append(items, media.MediaItem{
 			Kind: media.KindImage, URL: img, Filename: "instagram_photo.jpg", Headers: referer,
 		})
@@ -157,7 +159,23 @@ func parseInstagramOG(body []byte, rawURL, via string) *media.MediaResult {
 	if len(items) == 0 {
 		return nil
 	}
-	caption := extractors.CleanCaption(og["og:description"])
+	rawDesc := extractors.CleanCaption(og["og:description"])
+	caption := rawDesc
+	var author string
+	var stats media.MediaStats
+	if m := igOGStatsRe.FindStringSubmatch(rawDesc); len(m) == 5 {
+		stats.Likes = parseMetaCompactCount(m[1])
+		stats.Comments = parseMetaCompactCount(m[2])
+		author = "@" + strings.TrimPrefix(m[3], "@")
+		if c := extractors.CleanCaption(m[4]); c != "" {
+			caption = c
+		}
+	}
+	if author == "" {
+		if m := igOGTitleAtRe.FindStringSubmatch(og["og:title"]); len(m) == 2 {
+			author = "@" + m[1]
+		}
+	}
 	if caption == "" {
 		caption = extractors.CleanCaption(og["og:title"])
 	}
@@ -165,7 +183,9 @@ func parseInstagramOG(body []byte, rawURL, via string) *media.MediaResult {
 		Platform:  media.PlatformInstagram,
 		SourceURL: rawURL,
 		Resolver:  via,
+		Author:    author,
 		Caption:   caption,
+		Stats:     stats,
 		Items:     items,
 	}
 }
@@ -281,10 +301,26 @@ func igMeta(node map[string]any) (string, media.MediaStats) {
 			author = "@" + uname
 		}
 	}
+	if author == "" {
+		if o, ok := node["owner"].(map[string]any); ok {
+			if uname, ok := o["username"].(string); ok && uname != "" {
+				author = "@" + uname
+			}
+		}
+	}
+	views := toInt64(node["play_count"])
+	if views == 0 {
+		views = toInt64(node["view_count"])
+	}
+	shares := toInt64(node["reshare_count"])
+	if shares == 0 {
+		shares = toInt64(node["share_count"])
+	}
 	st := media.MediaStats{
 		Likes:    toInt64(node["like_count"]),
 		Comments: toInt64(node["comment_count"]),
-		Views:    toInt64(node["play_count"]),
+		Shares:   shares,
+		Views:    views,
 	}
 	if tpa, ok := node["text_post_app_info"].(map[string]any); ok {
 		if c := toInt64(tpa["direct_reply_count"]); c > st.Comments {
@@ -292,6 +328,9 @@ func igMeta(node map[string]any) (string, media.MediaStats) {
 		}
 		if s := toInt64(tpa["repost_count"]); s > st.Shares {
 			st.Shares = s
+		}
+		if r := toInt64(tpa["reshare_count"]); r > st.Shares {
+			st.Shares = r
 		}
 	}
 	return author, st

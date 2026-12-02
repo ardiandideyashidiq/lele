@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/ardiandideyashidiq/lele/internal/media"
@@ -14,8 +15,9 @@ import (
 )
 
 var (
-	ttHostRe   = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|vm|vt|t)\.)?(?:tiktok|vxtiktok|tnktok|tfxktok)\.com/`)
-	ttMirrorRe = regexp.MustCompile(`(?i)^(https?://)(?:www\.)?(?:vxtiktok|tnktok|tfxktok)\.com/`)
+	ttHostRe        = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|vm|vt|t)\.)?(?:tiktok|vxtiktok|tnktok|tfxktok)\.com/`)
+	ttMirrorRe      = regexp.MustCompile(`(?i)^(https?://)(?:(?:www|m)\.)?(?:vxtiktok|tnktok|tfxktok)\.com/`)
+	ttShortMirrorRe = regexp.MustCompile(`(?i)^(https?://)(vm|vt|t)\.(?:vxtiktok|tnktok|tfxktok)\.com/`)
 )
 
 // TikTokResolver resolves TikTok videos via early-abort SSR and optional tikwm fallback.
@@ -28,7 +30,8 @@ func (TikTokResolver) CanHandle(rawURL string) bool {
 }
 
 func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, rawURL string) (*media.MediaResult, error) {
-	targetURL := ttMirrorRe.ReplaceAllString(rawURL, "${1}www.tiktok.com/")
+	targetURL := ttShortMirrorRe.ReplaceAllString(rawURL, "${1}${2}.tiktok.com/")
+	targetURL = ttMirrorRe.ReplaceAllString(targetURL, "${1}www.tiktok.com/")
 
 	headers := map[string]string{}
 	if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformTikTok)); cookieHdr != "" {
@@ -45,8 +48,8 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 	}
 
 	page := string(resp.Body)
-	sources, caption, author, stats := parseTikTokSSR(page)
-	if len(sources) > 0 {
+	parsed := parseTikTokSSR(page)
+	if len(parsed.items) > 0 {
 		dlHeaders := map[string]string{
 			"Referer":    "https://www.tiktok.com/",
 			"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0",
@@ -54,19 +57,17 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		if ck := mergeCookies(headers["Cookie"], resp.Headers.Values("Set-Cookie")); ck != "" {
 			dlHeaders["Cookie"] = ck
 		}
+		for i := range parsed.items {
+			parsed.items[i].Headers = dlHeaders
+		}
 		return &media.MediaResult{
 			Platform:  media.PlatformTikTok,
 			SourceURL: rawURL,
 			Resolver:  "tiktok-ssr",
-			Author:    author,
-			Caption:   caption,
-			Stats:     stats,
-			Items: []media.MediaItem{{
-				Kind:     media.KindVideo,
-				URL:      sources[0],
-				Filename: "tiktok_video.mp4",
-				Headers:  dlHeaders,
-			}},
+			Author:    parsed.author,
+			Caption:   parsed.caption,
+			Stats:     parsed.stats,
+			Items:     parsed.items,
 		}, nil
 	}
 
@@ -79,42 +80,38 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		if finalURL == "" {
 			finalURL = targetURL
 		}
-		fbSources, fbCaption, err := fetchTikWM(ctx, rctx, finalURL)
+		fbRes, err := fetchTikWM(ctx, rctx, rawURL, finalURL)
 		if err != nil {
 			return nil, err
 		}
-		if len(fbSources) > 0 {
-			return &media.MediaResult{
-				Platform:  media.PlatformTikTok,
-				SourceURL: rawURL,
-				Resolver:  "tikwm-fallback",
-				Caption:   fbCaption,
-				Items: []media.MediaItem{{
-					Kind:     media.KindVideo,
-					URL:      fbSources[0],
-					Filename: "tiktok_video.mp4",
-					Headers:  map[string]string{"Referer": "https://www.tiktok.com/"},
-				}},
-			}, nil
+		if fbRes != nil && len(fbRes.Items) > 0 {
+			return fbRes, nil
 		}
 	}
 
 	return nil, media.ErrNoMedia
 }
 
-func parseTikTokSSR(page string) ([]string, string, string, media.MediaStats) {
+type ttParsed struct {
+	items   []media.MediaItem
+	caption string
+	author  string
+	stats   media.MediaStats
+}
+
+func parseTikTokSSR(page string) ttParsed {
 	marker := ""
 	if strings.Contains(page, "__UNIVERSAL_DATA_FOR_REHYDRATION__") {
 		marker = "__UNIVERSAL_DATA_FOR_REHYDRATION__"
 	} else if strings.Contains(page, "SIGI_STATE") {
 		marker = "SIGI_STATE"
 	} else {
-		return nil, "", "", media.MediaStats{}
+		return ttParsed{}
 	}
 
 	data := extractors.BalancedObject(page, marker)
 	if data == nil {
-		return nil, "", "", media.MediaStats{}
+		return ttParsed{}
 	}
 
 	var item map[string]any
@@ -131,51 +128,122 @@ func parseTikTokSSR(page string) ([]string, string, string, media.MediaStats) {
 		}
 	}
 	if item == nil {
-		return nil, "", "", media.MediaStats{}
+		return ttParsed{}
 	}
 
-	var sources []string
-	if video, ok := item["video"].(map[string]any); ok {
-		switch addr := video["playAddr"].(type) {
-		case string:
-			sources = append(sources, addr)
-		case map[string]any:
-			sources = append(sources, stringSlice(addr["urlList"])...)
-		}
-		if ps, ok := video["PlayAddrStruct"].(map[string]any); ok {
-			sources = append(sources, stringSlice(ps["UrlList"])...)
-		}
-		if bi, ok := video["bitrateInfo"].([]any); ok {
-			for _, v := range bi {
-				vm, ok := v.(map[string]any)
+	var items []media.MediaItem
+
+	// Photo slideshow (imagePost.images) takes precedence when present.
+	if imgPost, ok := item["imagePost"].(map[string]any); ok {
+		if imgs, ok := imgPost["images"].([]any); ok {
+			for idx, rawImg := range imgs {
+				im, ok := rawImg.(map[string]any)
 				if !ok {
 					continue
 				}
-				for _, key := range []string{"PlayAddr", "playAddr"} {
-					if pa, ok := vm[key].(map[string]any); ok {
-						sources = append(sources, stringSlice(pa["UrlList"])...)
-						sources = append(sources, stringSlice(pa["urlList"])...)
+				var urls []string
+				if imgURL, ok := im["imageURL"].(map[string]any); ok {
+					urls = append(urls, stringSlice(imgURL["urlList"])...)
+				}
+				urls = dedupHTTP(urls)
+				if len(urls) == 0 {
+					continue
+				}
+				items = append(items, media.MediaItem{
+					Kind:     media.KindImage,
+					URL:      urls[0],
+					Filename: fmt.Sprintf("tiktok_photo_%d.jpg", idx+1),
+					Width:    int(toInt64(im["imageWidth"])),
+					Height:   int(toInt64(im["imageHeight"])),
+				})
+			}
+		}
+	}
+
+	if len(items) == 0 {
+		var sources []string
+		var width, height int
+		var duration float64
+		if video, ok := item["video"].(map[string]any); ok {
+			width = int(toInt64(video["width"]))
+			height = int(toInt64(video["height"]))
+			duration = float64(toInt64(video["duration"]))
+			switch addr := video["playAddr"].(type) {
+			case string:
+				sources = append(sources, addr)
+			case map[string]any:
+				sources = append(sources, stringSlice(addr["urlList"])...)
+			}
+			if ps, ok := video["PlayAddrStruct"].(map[string]any); ok {
+				sources = append(sources, stringSlice(ps["UrlList"])...)
+			}
+			if bi, ok := video["bitrateInfo"].([]any); ok {
+				for _, v := range bi {
+					vm, ok := v.(map[string]any)
+					if !ok {
+						continue
+					}
+					for _, key := range []string{"PlayAddr", "playAddr"} {
+						if pa, ok := vm[key].(map[string]any); ok {
+							sources = append(sources, stringSlice(pa["UrlList"])...)
+							sources = append(sources, stringSlice(pa["urlList"])...)
+						}
 					}
 				}
 			}
+		}
+		sources = dedupHTTP(sources)
+		if len(sources) > 0 {
+			items = append(items, media.MediaItem{
+				Kind:     media.KindVideo,
+				URL:      sources[0],
+				Filename: "tiktok_video.mp4",
+				Width:    width,
+				Height:   height,
+				Duration: duration,
+			})
 		}
 	}
 
 	desc, _ := item["desc"].(string)
 	author := ""
-	if am, ok := item["author"].(map[string]any); ok {
+	switch am := item["author"].(type) {
+	case map[string]any:
 		if uid, ok := am["uniqueId"].(string); ok && uid != "" {
 			author = "@" + uid
+		} else if nick, ok := am["nickname"].(string); ok && nick != "" {
+			author = nick
+		}
+	case string:
+		if am != "" {
+			author = "@" + strings.TrimPrefix(am, "@")
 		}
 	}
+
 	var st media.MediaStats
-	if sm, ok := item["stats"].(map[string]any); ok {
-		st.Likes = toInt64(sm["diggCount"])
-		st.Comments = toInt64(sm["commentCount"])
-		st.Shares = toInt64(sm["shareCount"])
-		st.Views = toInt64(sm["playCount"])
+	for _, key := range []string{"stats", "statsV2"} {
+		if sm, ok := item[key].(map[string]any); ok {
+			if st.Likes == 0 {
+				st.Likes = toInt64(sm["diggCount"])
+			}
+			if st.Comments == 0 {
+				st.Comments = toInt64(sm["commentCount"])
+			}
+			if st.Shares == 0 {
+				st.Shares = toInt64(sm["shareCount"])
+			}
+			if st.Views == 0 {
+				st.Views = toInt64(sm["playCount"])
+			}
+		}
 	}
-	return dedupHTTP(sources), extractors.CleanCaption(desc), author, st
+
+	return ttParsed{
+		items:   items,
+		caption: extractors.CleanCaption(desc),
+		author:  author,
+		stats:   st,
+	}
 }
 
 func toInt64(v any) int64 {
@@ -186,32 +254,91 @@ func toInt64(v any) int64 {
 		return n
 	case int:
 		return int64(n)
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil {
+			return parsed
+		}
 	}
 	return 0
 }
 
-func fetchTikWM(ctx context.Context, rctx *registry.ResolveContext, targetURL string) ([]string, string, error) {
+func fetchTikWM(ctx context.Context, rctx *registry.ResolveContext, rawURL, targetURL string) (*media.MediaResult, error) {
 	q := url.Values{"url": {targetURL}, "hd": {"1"}}
 	resp, err := rctx.Client.Get(ctx, "https://www.tikwm.com/api/?"+q.Encode(), nil)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	var out struct {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
 		Data struct {
-			Title  string `json:"title"`
-			HDPlay string `json:"hdplay"`
-			Play   string `json:"play"`
+			Title        string   `json:"title"`
+			HDPlay       string   `json:"hdplay"`
+			Play         string   `json:"play"`
+			Images       []string `json:"images"`
+			Duration     int64    `json:"duration"`
+			DiggCount    int64    `json:"digg_count"`
+			CommentCount int64    `json:"comment_count"`
+			ShareCount   int64    `json:"share_count"`
+			PlayCount    int64    `json:"play_count"`
+			Author       struct {
+				UniqueID string `json:"unique_id"`
+				Nickname string `json:"nickname"`
+			} `json:"author"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if out.Code != 0 {
-		return nil, "", fmt.Errorf("tikwm: %s", out.Msg)
+		return nil, fmt.Errorf("tikwm: %s", out.Msg)
 	}
-	return dedupHTTP([]string{out.Data.HDPlay, out.Data.Play}), extractors.CleanCaption(out.Data.Title), nil
+
+	dlHeaders := map[string]string{"Referer": "https://www.tiktok.com/"}
+	var items []media.MediaItem
+	if imgs := dedupHTTP(out.Data.Images); len(imgs) > 0 {
+		for idx, u := range imgs {
+			items = append(items, media.MediaItem{
+				Kind:     media.KindImage,
+				URL:      u,
+				Filename: fmt.Sprintf("tiktok_photo_%d.jpg", idx+1),
+				Headers:  dlHeaders,
+			})
+		}
+	} else if srcs := dedupHTTP([]string{out.Data.HDPlay, out.Data.Play}); len(srcs) > 0 {
+		items = append(items, media.MediaItem{
+			Kind:     media.KindVideo,
+			URL:      srcs[0],
+			Filename: "tiktok_video.mp4",
+			Duration: float64(out.Data.Duration),
+			Headers:  dlHeaders,
+		})
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+
+	author := ""
+	if out.Data.Author.UniqueID != "" {
+		author = "@" + out.Data.Author.UniqueID
+	} else if out.Data.Author.Nickname != "" {
+		author = out.Data.Author.Nickname
+	}
+
+	return &media.MediaResult{
+		Platform:  media.PlatformTikTok,
+		SourceURL: rawURL,
+		Resolver:  "tikwm-fallback",
+		Author:    author,
+		Caption:   extractors.CleanCaption(out.Data.Title),
+		Stats: media.MediaStats{
+			Likes:    out.Data.DiggCount,
+			Comments: out.Data.CommentCount,
+			Shares:   out.Data.ShareCount,
+			Views:    out.Data.PlayCount,
+		},
+		Items: items,
+	}, nil
 }
 
 func digMap(m map[string]any, keys ...string) map[string]any {

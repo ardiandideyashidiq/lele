@@ -2,6 +2,7 @@ package resolvers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"regexp"
@@ -27,9 +28,11 @@ var (
 	fbMessageTextRe = regexp.MustCompile(`"message"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"`)
 	fbActorNameRe   = regexp.MustCompile(`"actors"\s*:\s*\[\s*\{[^}]*"name"\s*:\s*"([^"]+)"`)
 	fbSellerNameRe  = regexp.MustCompile(`"marketplace_listing_seller"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"`)
-	fbReactCountRe  = regexp.MustCompile(`"reaction_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)`)
-	fbCommentCntRe  = regexp.MustCompile(`"total_comment_count"\s*:\s*(\d+)`)
-	fbShareCntRe    = regexp.MustCompile(`"share_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)`)
+	fbReactCountRe   = regexp.MustCompile(`"(?:reaction_count|unified_reactors|likers)"\s*:\s*\{\s*"count"\s*:\s*(\d+)`)
+	fbCommentCntRe   = regexp.MustCompile(`"total_comment_count"\s*:\s*(\d+)`)
+	fbShareCntRe     = regexp.MustCompile(`"share_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)`)
+	fbShareReducedRe = regexp.MustCompile(`"share_count_reduced"\s*:\s*"([^"]+)"`)
+	fbViewCntRe      = regexp.MustCompile(`"(?:video_view_count|play_count|view_count)"\s*:\s*(\d+)`)
 )
 
 // FacebookResolver resolves Facebook videos/reels via early-abort SSR HTML scanning.
@@ -61,11 +64,17 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 		[]byte(`"message":{"text"`),
 		[]byte(`"redacted_description"`),
 	)
+	hasStats := extractors.MakeScriptStop(
+		[]byte(`"total_comment_count"`),
+		[]byte(`"unified_reactors"`),
+		[]byte(`"reaction_count"`),
+		[]byte(`"likers"`),
+	)
 	stop := func(acc []byte) bool {
 		if !hasVideo(acc) {
 			return false
 		}
-		return hasMeta(acc) || len(acc) >= 2*1024*1024
+		return (hasMeta(acc) && hasStats(acc)) || len(acc) >= 2*1024*1024
 	}
 	resp, err := rctx.Client.StreamUntil(ctx, rawURL, headers, 6*1024*1024, stop)
 	if err != nil {
@@ -73,7 +82,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	}
 
 	page := string(resp.Body)
-	caption := extractFacebookCaption(page)
+	title, caption, desc := extractFacebookText(page)
 	author, stats := extractFacebookMeta(page)
 	referer := map[string]string{"Referer": "https://www.facebook.com/"}
 
@@ -86,12 +95,14 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	}
 	if strings.HasPrefix(chosen, "http") {
 		return &media.MediaResult{
-			Platform:  media.PlatformFacebook,
-			SourceURL: rawURL,
-			Resolver:  "facebook-ssr",
-			Author:    author,
-			Caption:   caption,
-			Stats:     stats,
+			Platform:    media.PlatformFacebook,
+			SourceURL:   rawURL,
+			Resolver:    "facebook-ssr",
+			Title:       title,
+			Author:      author,
+			Caption:     caption,
+			Description: desc,
+			Stats:       stats,
 			Items: []media.MediaItem{{
 				Kind:     media.KindVideo,
 				URL:      chosen,
@@ -144,13 +155,15 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	}
 
 	return &media.MediaResult{
-		Platform:  media.PlatformFacebook,
-		SourceURL: rawURL,
-		Resolver:  "facebook-ssr",
-		Author:    author,
-		Caption:   caption,
-		Stats:     stats,
-		Items:     items,
+		Platform:    media.PlatformFacebook,
+		SourceURL:   rawURL,
+		Resolver:    "facebook-ssr",
+		Title:       title,
+		Author:      author,
+		Caption:     caption,
+		Description: desc,
+		Stats:       stats,
+		Items:       items,
 	}, nil
 }
 
@@ -161,8 +174,8 @@ func unescapeJSONURL(raw string) string {
 	return html.UnescapeString(s)
 }
 
-func extractFacebookCaption(page string) string {
-	var title, price, desc string
+func extractFacebookText(page string) (title, caption, desc string) {
+	var price string
 	if m := fbMarketTitleRe.FindStringSubmatch(page); len(m) == 2 {
 		title = unescapeJSONText(m[1])
 	} else if m := fbOGRe.FindStringSubmatch(page); len(m) == 2 {
@@ -187,10 +200,14 @@ func extractFacebookCaption(page string) string {
 	} else if price != "" {
 		parts = append(parts, price)
 	}
-	if desc != "" {
+	if desc != "" && desc != title {
 		parts = append(parts, desc)
 	}
-	return strings.Join(parts, "\n\n")
+	caption = strings.Join(parts, "\n\n")
+	if desc == caption {
+		desc = ""
+	}
+	return title, caption, desc
 }
 
 func extractFacebookMeta(page string) (string, media.MediaStats) {
@@ -209,12 +226,64 @@ func extractFacebookMeta(page string) (string, media.MediaStats) {
 	}
 	if m := fbShareCntRe.FindStringSubmatch(page); len(m) == 2 {
 		st.Shares, _ = strconv.ParseInt(m[1], 10, 64)
+	} else if m := fbShareReducedRe.FindStringSubmatch(page); len(m) == 2 {
+		st.Shares = parseMetaCompactCount(unescapeJSONText(m[1]))
+	}
+	if m := fbViewCntRe.FindStringSubmatch(page); len(m) == 2 {
+		st.Views, _ = strconv.ParseInt(m[1], 10, 64)
 	}
 	return author, st
 }
 
+// parseMetaCompactCount parses localized compact counts like "28", "1.5K", "23 rb", "1,2 jt", "3.4M".
+func parseMetaCompactCount(raw string) int64 {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	mult := 1.0
+	for _, suf := range []struct {
+		suffix string
+		factor float64
+	}{
+		{"rb", 1e3},
+		{"ribu", 1e3},
+		{"jt", 1e6},
+		{"juta", 1e6},
+		{"miliar", 1e9},
+		{"k", 1e3},
+		{"m", 1e6},
+		{"b", 1e9},
+	} {
+		if strings.HasSuffix(s, suf.suffix) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, suf.suffix))
+			mult = suf.factor
+			break
+		}
+	}
+	// Handle decimal comma (e.g. "1,2 jt") vs thousands separator ("1,234").
+	if strings.Contains(s, ",") && !strings.Contains(s, ".") {
+		parts := strings.Split(s, ",")
+		if len(parts) == 2 && len(parts[1]) <= 2 && mult > 1 {
+			s = parts[0] + "." + parts[1]
+		} else {
+			s = strings.ReplaceAll(s, ",", "")
+		}
+	} else {
+		s = strings.ReplaceAll(s, ",", "")
+	}
+	val, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0
+	}
+	return int64(val * mult)
+}
+
 func unescapeJSONText(raw string) string {
-	if unquoted, err := strconv.Unquote(`"` + raw + `"`); err == nil {
+	var unquoted string
+	if err := json.Unmarshal([]byte(`"`+raw+`"`), &unquoted); err == nil {
 		return extractors.CleanCaption(unquoted)
 	}
 	s := strings.ReplaceAll(raw, `\n`, "\n")
