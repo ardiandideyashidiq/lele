@@ -145,6 +145,21 @@ func (r *Runner) handleMessage(ctx context.Context, b *tgbot.Bot, update *models
 }
 
 func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Message, rawURL string) {
+	statusMsg, _ := b.SendMessage(ctx, &tgbot.SendMessageParams{
+		ChatID:          msg.Chat.ID,
+		Text:            "🔍 <b>Resolving...</b>",
+		ParseMode:       models.ParseModeHTML,
+		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
+	})
+	if statusMsg != nil {
+		defer func() {
+			_, _ = b.DeleteMessage(ctx, &tgbot.DeleteMessageParams{
+				ChatID:    msg.Chat.ID,
+				MessageID: statusMsg.ID,
+			})
+		}()
+	}
+
 	res, err := r.eng.Resolve(ctx, rawURL)
 	if err != nil {
 		if err == media.ErrUnsupportedURL {
@@ -160,21 +175,6 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 		return
 	}
 	defer os.RemoveAll(tmpDir)
-
-	statusMsg, _ := b.SendMessage(ctx, &tgbot.SendMessageParams{
-		ChatID:          msg.Chat.ID,
-		Text:            FormatProgressBar("Downloading", 0, 0, 0),
-		ParseMode:       models.ParseModeHTML,
-		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
-	})
-	if statusMsg != nil {
-		defer func() {
-			_, _ = b.DeleteMessage(ctx, &tgbot.DeleteMessageParams{
-				ChatID:    msg.Chat.ID,
-				MessageID: statusMsg.ID,
-			})
-		}()
-	}
 
 	makeProgressUpdater := func(phase string) func(done, total int64) {
 		started := time.Now()
