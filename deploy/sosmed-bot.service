@@ -1,0 +1,18 @@
+[Unit]
+Description=sosmed Telegram Media Downloader Bot (Go)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sosmed
+EnvironmentFile=/opt/sosmed/.env
+Environment=GOMEMLIMIT=512MiB
+ExecStart=/opt/sosmed/sosmed bot
+Restart=always
+RestartSec=5
+MemoryMax=768M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

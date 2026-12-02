@@ -1,0 +1,307 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	tgbot "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+
+	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/ikan-kod/internal/media/engine"
+)
+
+// Runner runs the Telegram bot with bounded concurrency and streaming temp uploads.
+type Runner struct {
+	cfg     Config
+	eng     *engine.Engine
+	storage *Storage
+	sem     chan struct{}
+}
+
+// Run starts the Telegram bot and blocks until ctx is cancelled.
+func Run(ctx context.Context, cfg Config, eng *engine.Engine) error {
+	r := &Runner{
+		cfg:     cfg,
+		eng:     eng,
+		storage: NewStorage(cfg.AllowedChatsPath(), cfg.EnvAllowedChatIDs),
+		sem:     make(chan struct{}, cfg.MaxConcurrency),
+	}
+
+	opts := []tgbot.Option{
+		tgbot.WithDefaultHandler(r.handleMessage),
+	}
+	if cfg.APIURL != "" {
+		opts = append(opts, tgbot.WithServerURL(cfg.APIURL))
+	}
+
+	b, err := tgbot.New(cfg.Token, opts...)
+	if err != nil {
+		return err
+	}
+
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/allowgroup", tgbot.MatchTypePrefix, r.handleAllowGroup)
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/denygroup", tgbot.MatchTypePrefix, r.handleDenyGroup)
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/groups", tgbot.MatchTypePrefix, r.handleListGroups)
+
+	slog.Info("sosmed-bot started", "max_concurrency", cfg.MaxConcurrency)
+	b.Start(ctx)
+	return nil
+}
+
+func (r *Runner) isAdmin(userID int64) bool {
+	_, ok := r.cfg.AdminIDs[userID]
+	return ok
+}
+
+func (r *Runner) isChatAuthorized(msg *models.Message) bool {
+	if msg.Chat.Type == models.ChatTypePrivate {
+		return len(r.cfg.AdminIDs) == 0 || (msg.From != nil && r.isAdmin(msg.From.ID))
+	}
+	return r.storage.IsAllowed(msg.Chat.ID)
+}
+
+func (r *Runner) handleAllowGroup(ctx context.Context, b *tgbot.Bot, update *models.Update) {
+	msg := update.Message
+	if msg == nil || msg.From == nil || !r.isAdmin(msg.From.ID) {
+		return
+	}
+	targetID := parseTargetChatID(msg.Text, msg.Chat.ID)
+	if err := r.storage.Allow(targetID); err != nil {
+		r.reply(ctx, b, msg, fmt.Sprintf("Failed to save allowlist: %v", err))
+		return
+	}
+	r.reply(ctx, b, msg, fmt.Sprintf("Allowed group %d", targetID))
+}
+
+func (r *Runner) handleDenyGroup(ctx context.Context, b *tgbot.Bot, update *models.Update) {
+	msg := update.Message
+	if msg == nil || msg.From == nil || !r.isAdmin(msg.From.ID) {
+		return
+	}
+	targetID := parseTargetChatID(msg.Text, msg.Chat.ID)
+	if err := r.storage.Deny(targetID); err != nil {
+		r.reply(ctx, b, msg, fmt.Sprintf("Failed to update allowlist: %v", err))
+		return
+	}
+	r.reply(ctx, b, msg, fmt.Sprintf("Removed group %d", targetID))
+}
+
+func (r *Runner) handleListGroups(ctx context.Context, b *tgbot.Bot, update *models.Update) {
+	msg := update.Message
+	if msg == nil || msg.From == nil || !r.isAdmin(msg.From.ID) {
+		return
+	}
+	ids := r.storage.List()
+	if len(ids) == 0 {
+		r.reply(ctx, b, msg, "No allowed groups.")
+		return
+	}
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	r.reply(ctx, b, msg, "Allowed groups:\n"+strings.Join(parts, "\n"))
+}
+
+func (r *Runner) handleMessage(ctx context.Context, b *tgbot.Bot, update *models.Update) {
+	msg := update.Message
+	if msg == nil || msg.Text == "" || !r.isChatAuthorized(msg) {
+		return
+	}
+	urls := ExtractURLs(msg.Text, r.cfg.MaxLinksPerMessage)
+	if len(urls) == 0 {
+		return
+	}
+
+	for _, u := range urls {
+		rawURL := u
+		go func() {
+			r.sem <- struct{}{}
+			defer func() { <-r.sem }()
+			r.processURL(ctx, b, msg, rawURL)
+		}()
+	}
+}
+
+func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Message, rawURL string) {
+	res, err := r.eng.Resolve(ctx, rawURL)
+	if err != nil {
+		if err == media.ErrUnsupportedURL {
+			return
+		}
+		slog.Warn("resolve failed", "url", rawURL, "err", err)
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "sosmed-*")
+	if err != nil {
+		slog.Error("mkdirtemp failed", "err", err)
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+
+	statusMsg, _ := b.SendMessage(ctx, &tgbot.SendMessageParams{
+		ChatID:          msg.Chat.ID,
+		Text:            "⏳ Downloading...",
+		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
+	})
+	if statusMsg != nil {
+		defer func() {
+			_, _ = b.DeleteMessage(ctx, &tgbot.DeleteMessageParams{
+				ChatID:    msg.Chat.ID,
+				MessageID: statusMsg.ID,
+			})
+		}()
+	}
+
+	var progMu sync.Mutex
+	lastEdit := time.Now()
+	lastPct := 0
+	onProgress := func(downloaded, total int64) {
+		if statusMsg == nil || total <= 0 {
+			return
+		}
+		pct := int(downloaded * 100 / total)
+		progMu.Lock()
+		shouldEdit := pct-lastPct >= 25 || time.Since(lastEdit) >= 6*time.Second
+		if shouldEdit {
+			lastPct = pct
+			lastEdit = time.Now()
+		}
+		progMu.Unlock()
+		if shouldEdit {
+			_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
+				ChatID:    msg.Chat.ID,
+				MessageID: statusMsg.ID,
+				Text:      fmt.Sprintf("⏳ Downloading... %d%%", pct),
+			})
+		}
+	}
+
+	if err := r.eng.Download(ctx, res, tmpDir, onProgress); err != nil {
+		slog.Warn("download failed", "url", rawURL, "err", err)
+		return
+	}
+
+	caption := res.Caption
+	if len(caption) > 1000 {
+		caption = caption[:1000] + "…"
+	}
+
+	if len(res.Items) == 1 {
+		r.sendSingle(ctx, b, msg, res.Items[0], caption)
+		return
+	}
+	r.sendGroup(ctx, b, msg, res.Items, caption)
+}
+
+func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Message, item media.MediaItem, caption string) {
+	f, err := os.Open(item.LocalPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	upload := &models.InputFileUpload{
+		Filename: filepath.Base(item.LocalPath),
+		Data:     f,
+	}
+	replyParams := &models.ReplyParameters{MessageID: msg.ID}
+
+	if item.Kind == media.KindImage {
+		_, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{
+			ChatID:          msg.Chat.ID,
+			Photo:           upload,
+			Caption:         caption,
+			ReplyParameters: replyParams,
+		})
+	} else {
+		_, err = b.SendVideo(ctx, &tgbot.SendVideoParams{
+			ChatID:            msg.Chat.ID,
+			Video:             upload,
+			Caption:           caption,
+			SupportsStreaming: true,
+			ReplyParameters:   replyParams,
+		})
+	}
+	if err != nil {
+		slog.Warn("telegram send failed", "err", err)
+	}
+}
+
+func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Message, items []media.MediaItem, caption string) {
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
+
+	var group []models.InputMedia
+	for i, item := range items {
+		if i >= 10 {
+			break
+		}
+		f, err := os.Open(item.LocalPath)
+		if err != nil {
+			continue
+		}
+		files = append(files, f)
+		attach := "attach://" + filepath.Base(item.LocalPath)
+		itemCaption := ""
+		if i == 0 {
+			itemCaption = caption
+		}
+		if item.Kind == media.KindImage {
+			group = append(group, &models.InputMediaPhoto{
+				Media:           attach,
+				Caption:         itemCaption,
+				MediaAttachment: f,
+			})
+		} else {
+			group = append(group, &models.InputMediaVideo{
+				Media:             attach,
+				Caption:           itemCaption,
+				SupportsStreaming: true,
+				MediaAttachment:   f,
+			})
+		}
+	}
+	if len(group) == 0 {
+		return
+	}
+	_, err := b.SendMediaGroup(ctx, &tgbot.SendMediaGroupParams{
+		ChatID:          msg.Chat.ID,
+		Media:           group,
+		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
+	})
+	if err != nil {
+		slog.Warn("telegram sendMediaGroup failed", "err", err)
+	}
+}
+
+func (r *Runner) reply(ctx context.Context, b *tgbot.Bot, msg *models.Message, text string) {
+	_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
+		ChatID:          msg.Chat.ID,
+		Text:            text,
+		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
+	})
+}
+
+func parseTargetChatID(text string, fallback int64) int64 {
+	fields := strings.Fields(text)
+	if len(fields) >= 2 {
+		if id, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+			return id
+		}
+	}
+	return fallback
+}

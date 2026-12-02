@@ -1,0 +1,225 @@
+package resolvers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/ikan-kod/internal/media/extractors"
+	"github.com/ardiandideyashidiq/ikan-kod/internal/media/registry"
+)
+
+var (
+	igHostRe   = regexp.MustCompile(`(?i)^https?://(?:[a-z0-9-]+\.)*(?:instagram|ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
+	igMirrorRe = regexp.MustCompile(`(?i)^(https?://)(?:[a-z0-9-]+\.)*(?:ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
+)
+
+// InstagramResolver resolves Instagram reels, photos, and carousels via early-abort embedded JSON.
+type InstagramResolver struct{}
+
+func (InstagramResolver) Name() string            { return "instagram-embedded-graphql" }
+func (InstagramResolver) Platform() media.Platform { return media.PlatformInstagram }
+func (InstagramResolver) CanHandle(rawURL string) bool {
+	return igHostRe.MatchString(rawURL)
+}
+
+func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, rawURL string) (*media.MediaResult, error) {
+	targetURL := igMirrorRe.ReplaceAllString(rawURL, "${1}www.instagram.com/")
+	headers := map[string]string{}
+	if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformInstagram)); cookieHdr != "" {
+		headers["Cookie"] = cookieHdr
+	}
+
+	needles := [][]byte{
+		[]byte("video_versions"),
+		[]byte("image_versions2"),
+		[]byte("carousel_media"),
+	}
+	resp, err := rctx.Client.StreamUntil(ctx, targetURL, headers, 6*1024*1024, extractors.MakeScriptStop(needles...))
+	if err != nil {
+		return nil, err
+	}
+
+	nodes := scanJSONScripts(resp.Body, needles)
+	referer := map[string]string{"Referer": "https://www.instagram.com/"}
+
+	// 1. Carousel
+	if node := findNode(nodes, func(m map[string]any) bool {
+		arr, ok := m["carousel_media"].([]any)
+		return ok && len(arr) > 0
+	}); node != nil {
+		var items []media.MediaItem
+		for idx, rawSlide := range node["carousel_media"].([]any) {
+			slide, ok := rawSlide.(map[string]any)
+			if !ok {
+				continue
+			}
+			if u := bestByArea(slide["video_versions"]); u != "" {
+				items = append(items, media.MediaItem{
+					Kind: media.KindVideo, URL: u, Filename: fmt.Sprintf("instagram_%02d.mp4", idx), Headers: referer,
+				})
+				continue
+			}
+			if iv, ok := slide["image_versions2"].(map[string]any); ok {
+				if u := bestByArea(iv["candidates"]); u != "" {
+					items = append(items, media.MediaItem{
+						Kind: media.KindImage, URL: u, Filename: fmt.Sprintf("instagram_%02d.jpg", idx), Headers: referer,
+					})
+				}
+			}
+		}
+		if len(items) > 0 {
+			return &media.MediaResult{
+				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embedded-graphql",
+				Caption: igCaption(node), Items: items,
+			}, nil
+		}
+	}
+
+	// 2. Single video / reel
+	if node := findNode(nodes, func(m map[string]any) bool {
+		arr, ok := m["video_versions"].([]any)
+		return ok && len(arr) > 0
+	}); node != nil {
+		if u := bestByArea(node["video_versions"]); u != "" {
+			return &media.MediaResult{
+				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embedded-graphql",
+				Caption: igCaption(node),
+				Items: []media.MediaItem{{
+					Kind: media.KindVideo, URL: u, Filename: "instagram_reel.mp4", Headers: referer,
+				}},
+			}, nil
+		}
+	}
+
+	// 3. Single photo
+	if node := findNode(nodes, func(m map[string]any) bool {
+		iv, ok := m["image_versions2"].(map[string]any)
+		if !ok {
+			return false
+		}
+		arr, ok := iv["candidates"].([]any)
+		return ok && len(arr) > 0
+	}); node != nil {
+		iv := node["image_versions2"].(map[string]any)
+		if u := bestByArea(iv["candidates"]); u != "" {
+			return &media.MediaResult{
+				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embedded-graphql",
+				Caption: igCaption(node),
+				Items: []media.MediaItem{{
+					Kind: media.KindImage, URL: u, Filename: "instagram_photo.jpg", Headers: referer,
+				}},
+			}, nil
+		}
+	}
+
+	return nil, media.ErrNoMedia
+}
+
+func scanJSONScripts(page []byte, needles [][]byte) []map[string]any {
+	marker := []byte(`<script type="application/json"`)
+	endTag := []byte(`</script>`)
+	var out []map[string]any
+	pos := 0
+	for {
+		idx := bytes.Index(page[pos:], marker)
+		if idx < 0 {
+			break
+		}
+		idx += pos
+		gt := bytes.IndexByte(page[idx+len(marker):], '>')
+		if gt < 0 {
+			break
+		}
+		start := idx + len(marker) + gt + 1
+		end := bytes.Index(page[start:], endTag)
+		if end < 0 {
+			break
+		}
+		raw := page[start : start+end]
+		pos = start + end + len(endTag)
+
+		matched := false
+		for _, n := range needles {
+			if bytes.Contains(raw, n) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		var doc any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			continue
+		}
+		collectMaps(doc, &out)
+	}
+	return out
+}
+
+func collectMaps(v any, out *[]map[string]any) {
+	switch t := v.(type) {
+	case map[string]any:
+		*out = append(*out, t)
+		for _, val := range t {
+			collectMaps(val, out)
+		}
+	case []any:
+		for _, el := range t {
+			collectMaps(el, out)
+		}
+	}
+}
+
+func findNode(nodes []map[string]any, pred func(map[string]any) bool) map[string]any {
+	for _, n := range nodes {
+		if pred(n) {
+			return n
+		}
+	}
+	return nil
+}
+
+func bestByArea(v any) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return ""
+	}
+	bestURL := ""
+	bestArea := -1.0
+	for _, el := range arr {
+		m, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		u, _ := m["url"].(string)
+		if !strings.HasPrefix(u, "http") {
+			continue
+		}
+		w, _ := m["width"].(float64)
+		h, _ := m["height"].(float64)
+		area := w * h
+		if area >= bestArea {
+			bestArea = area
+			bestURL = u
+		}
+	}
+	return bestURL
+}
+
+func igCaption(node map[string]any) string {
+	if capMap, ok := node["caption"].(map[string]any); ok {
+		if txt, ok := capMap["text"].(string); ok && txt != "" {
+			return extractors.CleanCaption(txt)
+		}
+	}
+	if desc, ok := node["description"].(string); ok && desc != "" {
+		return extractors.CleanCaption(desc)
+	}
+	return ""
+}
