@@ -307,6 +307,125 @@ func (r *Runner) reply(ctx context.Context, b *tgbot.Bot, msg *models.Message, t
 	})
 }
 
+// SendURL executes the full pipeline (resolve -> download -> Telegram upload)
+// for a single URL and sends it to chatID, returning any error.
+func SendURL(ctx context.Context, cfg Config, eng *engine.Engine, chatID int64, rawURL string) error {
+	tgHTTP := &http.Client{
+		Transport: &http.Transport{
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			WriteBufferSize:     128 * 1024,
+			ReadBufferSize:      128 * 1024,
+		},
+	}
+	opts := []tgbot.Option{tgbot.WithHTTPClient(0, tgHTTP)}
+	if cfg.APIURL != "" {
+		opts = append(opts, tgbot.WithServerURL(cfg.APIURL))
+	}
+	b, err := tgbot.New(cfg.Token, opts...)
+	if err != nil {
+		return err
+	}
+
+	t0 := time.Now()
+	res, err := eng.Resolve(ctx, rawURL)
+	tResolve := time.Since(t0)
+	if err != nil {
+		return fmt.Errorf("resolve (%s): %w", tResolve.Round(time.Millisecond), err)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "sosmed-test-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	t1 := time.Now()
+	if err := eng.Download(ctx, res, tmpDir, nil); err != nil {
+		return fmt.Errorf("download (%s): %w", time.Since(t1).Round(time.Millisecond), err)
+	}
+	tDownload := time.Since(t1)
+
+	caption := res.Caption
+	if len(caption) > 1000 {
+		caption = caption[:1000] + "…"
+	}
+
+	t2 := time.Now()
+	if len(res.Items) == 1 {
+		item := res.Items[0]
+		f, err := os.Open(item.LocalPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		upload := &models.InputFileUpload{
+			Filename: filepath.Base(item.LocalPath),
+			Data:     bufio.NewReaderSize(f, 256*1024),
+		}
+		if item.Kind == media.KindImage {
+			_, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{ChatID: chatID, Photo: upload, Caption: caption})
+		} else {
+			_, err = b.SendVideo(ctx, &tgbot.SendVideoParams{ChatID: chatID, Video: upload, Caption: caption, SupportsStreaming: true})
+		}
+		if err == nil {
+			fmt.Printf("[%s/%s] items=1 resolve=%s download=%s upload=%s total=%s\n",
+				res.Platform, res.Resolver,
+				tResolve.Round(time.Millisecond), tDownload.Round(time.Millisecond),
+				time.Since(t2).Round(time.Millisecond), time.Since(t0).Round(time.Millisecond))
+		}
+		return err
+	}
+
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}()
+	var group []models.InputMedia
+	for i, item := range res.Items {
+		if i >= 10 {
+			break
+		}
+		f, err := os.Open(item.LocalPath)
+		if err != nil {
+			continue
+		}
+		files = append(files, f)
+		attach := fmt.Sprintf("attach://media_%02d_%s", i, filepath.Base(item.LocalPath))
+		itemCaption := ""
+		if i == 0 {
+			itemCaption = caption
+		}
+		if item.Kind == media.KindImage {
+			group = append(group, &models.InputMediaPhoto{
+				Media:           attach,
+				Caption:         itemCaption,
+				MediaAttachment: bufio.NewReaderSize(f, 256*1024),
+			})
+		} else {
+			group = append(group, &models.InputMediaVideo{
+				Media:             attach,
+				Caption:           itemCaption,
+				SupportsStreaming: true,
+				MediaAttachment:   bufio.NewReaderSize(f, 256*1024),
+			})
+		}
+	}
+	if len(group) == 0 {
+		return media.ErrNoMedia
+	}
+	_, err = b.SendMediaGroup(ctx, &tgbot.SendMediaGroupParams{ChatID: chatID, Media: group})
+	if err == nil {
+		fmt.Printf("[%s/%s] items=%d resolve=%s download=%s upload=%s total=%s\n",
+			res.Platform, res.Resolver, len(group),
+			tResolve.Round(time.Millisecond), tDownload.Round(time.Millisecond),
+			time.Since(t2).Round(time.Millisecond), time.Since(t0).Round(time.Millisecond))
+	}
+	return err
+}
+
 func parseTargetChatID(text string, fallback int64) int64 {
 	fields := strings.Fields(text)
 	if len(fields) >= 2 {

@@ -137,6 +137,46 @@ func main() {
 	}
 	rootCmd.AddCommand(botCmd)
 
+	var testChatID int64
+	testSendCmd := &cobra.Command{
+		Use:   "test-send <url>",
+		Short: "Resolve, download, and upload a URL to Telegram (defaults to first SOSMED_ADMIN_IDS)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			botCfg, err := bot.ConfigFromEnv()
+			if err != nil {
+				return err
+			}
+			chatID := testChatID
+			if chatID == 0 {
+				for id := range botCfg.AdminIDs {
+					chatID = id
+					break
+				}
+			}
+			if chatID == 0 {
+				return fmt.Errorf("specify --chat <id> or set SOSMED_ADMIN_IDS")
+			}
+
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			eng, err := engine.New(media.SettingsFromEnv())
+			if err != nil {
+				return err
+			}
+			defer eng.Close()
+
+			if err := bot.SendURL(ctx, botCfg, eng, chatID, args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Sent %s to chat %d\n", args[0], chatID)
+			return nil
+		},
+	}
+	testSendCmd.Flags().Int64Var(&testChatID, "chat", 0, "Target Telegram chat ID")
+	rootCmd.AddCommand(testSendCmd)
+
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
