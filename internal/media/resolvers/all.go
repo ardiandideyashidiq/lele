@@ -12,5 +12,6 @@ func All() []registry.Resolver {
 		YouTubeResolver{},
 		FacebookMarketplaceResolver{},
 		FacebookResolver{},
+		ThreadsResolver{},
 	}
 }

@@ -204,3 +204,23 @@ func TestFacebookMarketplaceResolver(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 }
+
+func TestThreadsResolver(t *testing.T) {
+	fc := &fakeClient{
+		streamFn: func(rawURL string) (*transport.Response, error) {
+			return &transport.Response{
+				StatusCode: http.StatusOK,
+				URL:        rawURL,
+				Body: []byte(`<script type="application/json">{"data":{"caption":{"text":"threads cap"},"video_versions":[{"width":720,"height":1280,"url":"https://scontent.cdninstagram.com/t.mp4"}]}}</script>`),
+			}, nil
+		},
+	}
+	rctx := &registry.ResolveContext{Client: fc, Cookies: auth.NewStore(), Settings: media.SettingsFromEnv()}
+	res, err := (ThreadsResolver{}).Resolve(context.Background(), rctx, "https://www.threads.com/@user/post/DgaRq68nSap")
+	if err != nil {
+		t.Fatalf("ThreadsResolver failed: %v", err)
+	}
+	if res.Caption != "threads cap" || len(res.Items) != 1 || res.Items[0].URL != "https://scontent.cdninstagram.com/t.mp4" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}

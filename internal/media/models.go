@@ -10,6 +10,7 @@ const (
 	PlatformInstagram Platform = "instagram"
 	PlatformReddit    Platform = "reddit"
 	PlatformX         Platform = "x"
+	PlatformThreads   Platform = "threads"
 	PlatformUnknown   Platform = "unknown"
 )
 
