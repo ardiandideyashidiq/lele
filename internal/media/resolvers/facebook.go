@@ -15,8 +15,8 @@ import (
 
 var (
 	fbHostRe     = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|mbasic|web)\.)?(?:facebook\.com|fb\.watch|fb\.com)/`)
-	fbHDRe       = regexp.MustCompile(`"browser_native_hd_url"\s*:\s*"([^"]+)"`)
-	fbSDRe       = regexp.MustCompile(`"browser_native_sd_url"\s*:\s*"([^"]+)"`)
+	fbHDRe       = regexp.MustCompile(`"(?:browser_native_hd_url|playable_url_quality_hd)"\s*:\s*"(https?:[^"]+)"`)
+	fbSDRe       = regexp.MustCompile(`"(?:browser_native_sd_url|playable_url|progressive_url)"\s*:\s*"(https?:[^"]+)"`)
 	fbPhotoRe    = regexp.MustCompile(`"(?:photo_image|viewer_image|image)"\s*:\s*\{\s*"uri"\s*:\s*"(https?:\\?/\\?/scontent[^"]+)"`)
 	fbOGRe          = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']`)
 	fbOGImageRe     = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']`)
@@ -51,6 +51,9 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	stop := extractors.MakeScriptStop(
 		[]byte("browser_native_hd_url"),
 		[]byte("browser_native_sd_url"),
+		[]byte("playable_url_quality_hd"),
+		[]byte("playable_url"),
+		[]byte("progressive_url"),
 		[]byte("photo_image"),
 	)
 	resp, err := rctx.Client.StreamUntil(ctx, rawURL, headers, 6*1024*1024, stop)
