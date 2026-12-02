@@ -19,6 +19,7 @@ var (
 	fbSDRe       = regexp.MustCompile(`"(?:browser_native_sd_url|playable_url|progressive_url)"\s*:\s*"(https?:[^"]+)"`)
 	fbPhotoRe    = regexp.MustCompile(`"(?:photo_image|viewer_image|image)"\s*:\s*\{\s*"uri"\s*:\s*"(https?:\\?/\\?/scontent[^"]+)"`)
 	fbOGRe          = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']`)
+	fbOGDescRe      = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']`)
 	fbOGImageRe     = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']`)
 	fbMarketTitleRe = regexp.MustCompile(`"marketplace_listing_title"\s*:\s*"([^"]+)"`)
 	fbMarketDescRe  = regexp.MustCompile(`"redacted_description"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"`)
@@ -48,7 +49,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 		headers["Cookie"] = cookieHdr
 	}
 
-	stop := extractors.MakeScriptStop(
+	hasVideo := extractors.MakeScriptStop(
 		[]byte("browser_native_hd_url"),
 		[]byte("browser_native_sd_url"),
 		[]byte("playable_url_quality_hd"),
@@ -56,6 +57,16 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 		[]byte("progressive_url"),
 		[]byte("photo_image"),
 	)
+	hasMeta := extractors.MakeScriptStop(
+		[]byte(`"message":{"text"`),
+		[]byte(`"redacted_description"`),
+	)
+	stop := func(acc []byte) bool {
+		if !hasVideo(acc) {
+			return false
+		}
+		return hasMeta(acc) || len(acc) >= 2*1024*1024
+	}
 	resp, err := rctx.Client.StreamUntil(ctx, rawURL, headers, 6*1024*1024, stop)
 	if err != nil {
 		return nil, err
@@ -164,6 +175,8 @@ func extractFacebookCaption(page string) string {
 		desc = unescapeJSONText(m[1])
 	} else if m := fbMessageTextRe.FindStringSubmatch(page); len(m) == 2 {
 		desc = unescapeJSONText(m[1])
+	} else if m := fbOGDescRe.FindStringSubmatch(page); len(m) == 2 {
+		desc = extractors.CleanCaption(m[1])
 	}
 
 	var parts []string
