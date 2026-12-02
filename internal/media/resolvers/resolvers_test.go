@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/kkdai/youtube/v2"
 
@@ -145,11 +146,37 @@ func TestXResolverMultiPhotoGIFAndFallback(t *testing.T) {
 	if resFB.Resolver != "x-fxtwitter-fallback" || resFB.Author != "@spacex" || resFB.Stats.Shares != 20 || resFB.Stats.Views != 5000 || len(resFB.Items) != 1 {
 		t.Fatalf("unexpected fallback result: %+v", resFB)
 	}
+
+	// Verify text-only tweet returns MediaResult with Author/Caption/Stats and empty Items.
+	fcText := &fakeClient{
+		getFn: func(rawURL string) (*transport.Response, error) {
+			return &transport.Response{
+				StatusCode: http.StatusOK,
+				URL:        rawURL,
+				Body: []byte(`{
+					"text": "Just a text tweet",
+					"favorite_count": 55,
+					"conversation_count": 4,
+					"user": {"screen_name": "textuser"}
+				}`),
+			}, nil
+		},
+	}
+	rctxText := &registry.ResolveContext{Client: fcText, Cookies: auth.NewStore(), Settings: media.SettingsFromEnv()}
+	resText, err := (XResolver{}).Resolve(context.Background(), rctxText, "https://x.com/textuser/status/555666777")
+	if err != nil {
+		t.Fatalf("XResolver text-only tweet failed: %v", err)
+	}
+	if resText.Author != "@textuser" || resText.Caption != "Just a text tweet" || resText.Stats.Likes != 55 || len(resText.Items) != 0 {
+		t.Fatalf("unexpected text-only result: %+v", resText)
+	}
 }
 
 func TestTikTokResolverSSR(t *testing.T) {
+	var gotURL string
 	fc := &fakeClient{
 		streamFn: func(rawURL string) (*transport.Response, error) {
+			gotURL = rawURL
 			return &transport.Response{
 				StatusCode: http.StatusOK,
 				URL:        rawURL,
@@ -163,9 +190,12 @@ func TestTikTokResolverSSR(t *testing.T) {
 		Cookies:  auth.NewStore(),
 		Settings: media.SettingsFromEnv(),
 	}
-	res, err := (TikTokResolver{}).Resolve(context.Background(), rctx, "https://www.tiktok.com/@u/video/123")
+	res, err := (TikTokResolver{}).Resolve(context.Background(), rctx, "https://m.tiktok.com/@u/video/123")
 	if err != nil {
 		t.Fatalf("TikTokResolver failed: %v", err)
+	}
+	if gotURL != "https://www.tiktok.com/@u/video/123" {
+		t.Fatalf("expected m.tiktok.com rewrite to www.tiktok.com, got %q", gotURL)
 	}
 	if res.Caption != "test tt" || res.Author != "@nasa" || res.Stats.Likes != 100 || res.Stats.Views != 2500 {
 		t.Fatalf("unexpected metadata: %+v", res)
@@ -359,6 +389,43 @@ func TestRedditResolverShareLinkAndVxFallback(t *testing.T) {
 	}
 }
 
+func TestRedditResolverTextOnlyAndRegistry(t *testing.T) {
+	fc := &fakeClient{
+		getFn: func(rawURL string) (*transport.Response, error) {
+			if rawURL == "https://vxreddit.com/comments/txt123" {
+				return &transport.Response{StatusCode: http.StatusNotFound, URL: rawURL}, nil
+			}
+			return &transport.Response{
+				StatusCode: http.StatusOK,
+				URL:        rawURL,
+				Body: []byte(`[{"data":{"children":[{"data":{
+					"title":"AskReddit question",
+					"author":"curious",
+					"subreddit":"AskReddit",
+					"selftext":"What is your favorite Go tip?",
+					"ups":123,
+					"num_comments":45
+				}}]}}]`),
+			}, nil
+		},
+	}
+	rctx := &registry.ResolveContext{Client: fc, Cookies: auth.NewStore(), Settings: media.SettingsFromEnv()}
+	reg := registry.New([]registry.Resolver{RedditResolver{}}, false)
+	res, err := reg.Resolve(context.Background(), rctx, "https://www.reddit.com/r/AskReddit/comments/txt123/question/")
+	if err != nil {
+		t.Fatalf("Registry.Resolve text-only Reddit failed: %v", err)
+	}
+	if len(res.Items) != 0 {
+		t.Fatalf("expected 0 items for text-only post, got %d", len(res.Items))
+	}
+	if res.Title != "AskReddit question" || res.Caption != "AskReddit question" || res.Description != "What is your favorite Go tip?" {
+		t.Fatalf("unexpected text-only metadata: %+v", res)
+	}
+	if res.Author != "r/AskReddit · u/curious" || res.Stats.Likes != 123 || res.Stats.Comments != 45 {
+		t.Fatalf("unexpected author/stats: %+v", res)
+	}
+}
+
 type fakeYTFetcher struct{}
 
 func (fakeYTFetcher) GetVideoContext(_ context.Context, _ string) (*youtube.Video, error) {
@@ -367,6 +434,7 @@ func (fakeYTFetcher) GetVideoContext(_ context.Context, _ string) (*youtube.Vide
 		Author:      "Chan",
 		Description: "Full YT description",
 		Views:       98765,
+		Duration:    213 * time.Second,
 		Formats: youtube.FormatList{
 			{MimeType: `video/mp4; codecs="avc1"`, Width: 1280, Height: 720, AudioChannels: 2, URL: "https://rr1.googlevideo.com/v.mp4"},
 		},
@@ -403,6 +471,30 @@ func TestYouTubeResolver(t *testing.T) {
 		if len(res.Items) != 1 || res.Items[0].URL != "https://rr1.googlevideo.com/v.mp4" {
 			t.Fatalf("unexpected items for %q: %+v", u, res.Items)
 		}
+	}
+}
+
+type fakeYTLiveFetcher struct{}
+
+func (fakeYTLiveFetcher) GetVideoContext(_ context.Context, _ string) (*youtube.Video, error) {
+	return &youtube.Video{
+		Title:          "24/7 Live",
+		Author:         "LiveChan",
+		Duration:       0,
+		HLSManifestURL: "https://manifest.googlevideo.com/live.m3u8",
+	}, nil
+}
+
+func (fakeYTLiveFetcher) GetStreamURLContext(_ context.Context, _ *youtube.Video, f *youtube.Format) (string, error) {
+	return f.URL, nil
+}
+
+func TestYouTubeResolverFiltersLiveStream(t *testing.T) {
+	rctx := &registry.ResolveContext{Cookies: auth.NewStore(), Settings: media.SettingsFromEnv()}
+	r := YouTubeResolver{fetcher: fakeYTLiveFetcher{}}
+	_, err := r.Resolve(context.Background(), rctx, "https://www.youtube.com/live/jfKfPfyJRdk")
+	if err != media.ErrUnsupportedURL {
+		t.Fatalf("expected ErrUnsupportedURL for active live stream, got %v", err)
 	}
 }
 
@@ -518,5 +610,33 @@ func TestThreadsResolver(t *testing.T) {
 	}
 	if len(res.Items) != 1 || res.Items[0].URL != "https://scontent.cdninstagram.com/t.mp4" {
 		t.Fatalf("unexpected items: %+v", res.Items)
+	}
+}
+
+func TestThreadsResolverTextOnly(t *testing.T) {
+	fc := &fakeClient{
+		streamFn: func(rawURL string) (*transport.Response, error) {
+			return &transport.Response{
+				StatusCode: http.StatusOK,
+				URL:        rawURL,
+				Body: []byte(`<script type="application/json">{"data":{
+					"user":{"username":"zuck"},
+					"caption":{"text":"Let's do this. Welcome to Threads."},
+					"like_count":500000,
+					"text_post_app_info":{"direct_reply_count":12000,"repost_count":8500}
+				}}</script>`),
+			}, nil
+		},
+	}
+	rctx := &registry.ResolveContext{Client: fc, Cookies: auth.NewStore(), Settings: media.SettingsFromEnv()}
+	res, err := (ThreadsResolver{}).Resolve(context.Background(), rctx, "https://www.threads.net/@zuck/post/CuU-b8NS42W")
+	if err != nil {
+		t.Fatalf("ThreadsResolver text-only failed: %v", err)
+	}
+	if res.Author != "@zuck" || res.Caption != "Let's do this. Welcome to Threads." || len(res.Items) != 0 {
+		t.Fatalf("unexpected text-only result: %+v", res)
+	}
+	if res.Stats.Likes != 500000 || res.Stats.Comments != 12000 || res.Stats.Shares != 8500 {
+		t.Fatalf("unexpected text-only stats: %+v", res.Stats)
 	}
 }

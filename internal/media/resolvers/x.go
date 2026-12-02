@@ -158,13 +158,16 @@ func (XResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, raw
 		})
 	}
 
+	caption := extractors.CleanCaption(payload.Text)
 	if len(items) == 0 {
 		if rctx.Settings.AllowThirdParty {
-			if fb, fbErr := fetchFXTwitter(ctx, rctx, rawURL, tweetID); fbErr == nil && fb != nil {
+			if fb, fbErr := fetchFXTwitter(ctx, rctx, rawURL, tweetID); fbErr == nil && fb != nil && len(fb.Items) > 0 {
 				return fb, nil
 			}
 		}
-		return nil, media.ErrNoMedia
+		if caption == "" {
+			return nil, media.ErrNoMedia
+		}
 	}
 
 	author := payload.User.ScreenName
@@ -182,7 +185,7 @@ func (XResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, raw
 		SourceURL: rawURL,
 		Resolver:  "x-syndication",
 		Author:    author,
-		Caption:   extractors.CleanCaption(payload.Text),
+		Caption:   caption,
 		Stats: media.MediaStats{
 			Likes:    payload.FavoriteCount,
 			Comments: payload.ConversationCount,
@@ -229,32 +232,31 @@ func fetchFXTwitter(ctx context.Context, rctx *registry.ResolveContext, rawURL, 
 	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return nil, err
 	}
-	if out.Tweet.Media == nil || len(out.Tweet.Media.All) == 0 {
-		return nil, media.ErrNoMedia
-	}
-
 	var items []media.MediaItem
-	for idx, m := range out.Tweet.Media.All {
-		if !strings.HasPrefix(m.URL, "http") {
-			continue
+	if out.Tweet.Media != nil {
+		for idx, m := range out.Tweet.Media.All {
+			if !strings.HasPrefix(m.URL, "http") {
+				continue
+			}
+			kind := media.KindImage
+			ext := ".jpg"
+			if m.Type == "video" || m.Type == "gif" {
+				kind = media.KindVideo
+				ext = ".mp4"
+			}
+			items = append(items, media.MediaItem{
+				Kind:     kind,
+				URL:      m.URL,
+				Filename: fmt.Sprintf("x_%s_%d%s", tweetID, idx, ext),
+				Width:    m.Width,
+				Height:   m.Height,
+				Duration: m.Duration,
+				Headers:  map[string]string{"Referer": "https://twitter.com/"},
+			})
 		}
-		kind := media.KindImage
-		ext := ".jpg"
-		if m.Type == "video" || m.Type == "gif" {
-			kind = media.KindVideo
-			ext = ".mp4"
-		}
-		items = append(items, media.MediaItem{
-			Kind:     kind,
-			URL:      m.URL,
-			Filename: fmt.Sprintf("x_%s_%d%s", tweetID, idx, ext),
-			Width:    m.Width,
-			Height:   m.Height,
-			Duration: m.Duration,
-			Headers:  map[string]string{"Referer": "https://twitter.com/"},
-		})
 	}
-	if len(items) == 0 {
+	caption := extractors.CleanCaption(out.Tweet.Text)
+	if len(items) == 0 && caption == "" {
 		return nil, media.ErrNoMedia
 	}
 
@@ -269,7 +271,7 @@ func fetchFXTwitter(ctx context.Context, rctx *registry.ResolveContext, rawURL, 
 		SourceURL: rawURL,
 		Resolver:  "x-fxtwitter-fallback",
 		Author:    author,
-		Caption:   extractors.CleanCaption(out.Tweet.Text),
+		Caption:   caption,
 		Stats: media.MediaStats{
 			Likes:    out.Tweet.Likes,
 			Comments: out.Tweet.Replies,

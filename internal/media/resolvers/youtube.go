@@ -78,7 +78,13 @@ func (y YouTubeResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 
 	video, err := client.GetVideoContext(ctx, videoID)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "live stream") {
+			return nil, media.ErrUnsupportedURL
+		}
 		return nil, err
+	}
+	if video.Duration == 0 && (video.HLSManifestURL != "" || strings.Contains(strings.ToLower(rawURL), "/live/")) {
+		return nil, media.ErrUnsupportedURL
 	}
 
 	format := pickBestMP4Format(video.Formats)

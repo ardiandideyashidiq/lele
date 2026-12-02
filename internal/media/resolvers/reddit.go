@@ -127,7 +127,9 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		if fb, fbErr := resolveVxRedditOG(ctx, rctx, rawURL, postID); fbErr == nil {
 			return fb, nil
 		}
-		return nil, media.ErrNoMedia
+		if strings.TrimSpace(title) == "" && strings.TrimSpace(selftext) == "" {
+			return nil, media.ErrNoMedia
+		}
 	}
 
 	author, _ := post["author"].(string)

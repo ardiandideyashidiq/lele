@@ -72,7 +72,7 @@ func (r *Registry) Resolve(ctx context.Context, rctx *ResolveContext, rawURL str
 		}
 
 		out, err := res.Resolve(ctx, rctx, rawURL)
-		if err == nil && out != nil && len(out.Items) > 0 {
+		if err == nil && out != nil && (len(out.Items) > 0 || out.Caption != "" || out.Description != "") {
 			r.recordSuccess(name)
 			if out.Resolver == "" {
 				out.Resolver = name

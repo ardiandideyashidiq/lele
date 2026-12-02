@@ -169,6 +169,18 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 		return
 	}
 
+	if len(res.Items) == 0 {
+		if _, err := b.SendMessage(ctx, &tgbot.SendMessageParams{
+			ChatID:          msg.Chat.ID,
+			Text:            FormatCaptionHTML(res),
+			ParseMode:       models.ParseModeHTML,
+			ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
+		}); err != nil {
+			slog.Warn("telegram sendMessage failed", "err", err)
+		}
+		return
+	}
+
 	tmpDir, err := os.MkdirTemp("", "lele-*")
 	if err != nil {
 		slog.Error("mkdirtemp failed", "err", err)
@@ -389,6 +401,22 @@ func SendURL(ctx context.Context, cfg Config, eng *engine.Engine, chatID int64, 
 	tResolve := time.Since(t0)
 	if err != nil {
 		return fmt.Errorf("resolve (%s): %w", tResolve.Round(time.Millisecond), err)
+	}
+
+	if len(res.Items) == 0 {
+		t2 := time.Now()
+		_, err = b.SendMessage(ctx, &tgbot.SendMessageParams{
+			ChatID:    chatID,
+			Text:      FormatCaptionHTML(res),
+			ParseMode: models.ParseModeHTML,
+		})
+		if err == nil {
+			fmt.Printf("[%s/%s] items=0 resolve=%s send=%s total=%s\n",
+				res.Platform, res.Resolver,
+				tResolve.Round(time.Millisecond),
+				time.Since(t2).Round(time.Millisecond), time.Since(t0).Round(time.Millisecond))
+		}
+		return err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "lele-test-*")

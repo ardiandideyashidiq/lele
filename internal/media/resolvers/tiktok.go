@@ -17,6 +17,7 @@ import (
 var (
 	ttHostRe        = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|vm|vt|t)\.)?(?:tiktok|vxtiktok|tnktok|tfxktok)\.com/`)
 	ttMirrorRe      = regexp.MustCompile(`(?i)^(https?://)(?:(?:www|m)\.)?(?:vxtiktok|tnktok|tfxktok)\.com/`)
+	ttMobileRe      = regexp.MustCompile(`(?i)^(https?://)m\.tiktok\.com/`)
 	ttShortMirrorRe = regexp.MustCompile(`(?i)^(https?://)(vm|vt|t)\.(?:vxtiktok|tnktok|tfxktok)\.com/`)
 )
 
@@ -32,6 +33,7 @@ func (TikTokResolver) CanHandle(rawURL string) bool {
 func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, rawURL string) (*media.MediaResult, error) {
 	targetURL := ttShortMirrorRe.ReplaceAllString(rawURL, "${1}${2}.tiktok.com/")
 	targetURL = ttMirrorRe.ReplaceAllString(targetURL, "${1}www.tiktok.com/")
+	targetURL = ttMobileRe.ReplaceAllString(targetURL, "${1}www.tiktok.com/")
 
 	headers := map[string]string{}
 	if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformTikTok)); cookieHdr != "" {
