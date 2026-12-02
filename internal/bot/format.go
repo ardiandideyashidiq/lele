@@ -69,7 +69,7 @@ func FormatCaptionHTML(res *media.MediaResult) string {
 		sections = append(sections, statsLine)
 	}
 
-	return strings.Join(sections, "\n")
+	return strings.Join(sections, "\n\n")
 }
 
 // FormatProgressBar renders a multi-line real-time Unicode progress bar with speed in HTML.
@@ -120,7 +120,7 @@ func formatStats(s media.MediaStats) string {
 	if s.Views > 0 {
 		parts = append(parts, "👁️ "+formatCount(s.Views))
 	}
-	return strings.Join(parts, "  ")
+	return strings.Join(parts, "   ")
 }
 
 func formatCount(n int64) string {
