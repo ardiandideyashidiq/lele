@@ -2,6 +2,7 @@ package resolvers
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"regexp"
 	"strings"
@@ -91,7 +92,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 		items = append(items, media.MediaItem{
 			Kind:     media.KindImage,
 			URL:      u,
-			Filename: "facebook_photo.jpg",
+			Filename: fmt.Sprintf("facebook_photo_%02d.jpg", len(items)),
 			Headers:  referer,
 		})
 		if len(items) >= 10 {

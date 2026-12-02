@@ -266,7 +266,7 @@ func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Messag
 			continue
 		}
 		files = append(files, f)
-		attach := "attach://" + filepath.Base(item.LocalPath)
+		attach := fmt.Sprintf("attach://media_%02d_%s", i, filepath.Base(item.LocalPath))
 		itemCaption := ""
 		if i == 0 {
 			itemCaption = caption
