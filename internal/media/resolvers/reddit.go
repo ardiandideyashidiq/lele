@@ -107,7 +107,56 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		}
 	}
 
-	// 2. Direct image/video URL
+	// 2. Reddit gallery (gallery_data + media_metadata)
+	if len(items) == 0 {
+		if meta, ok := post["media_metadata"].(map[string]any); ok && len(meta) > 0 {
+			var order []string
+			if gd := digMap(post, "gallery_data"); gd != nil {
+				if rawItems, ok := gd["items"].([]any); ok {
+					for _, ri := range rawItems {
+						if im, ok := ri.(map[string]any); ok {
+							if id, ok := im["media_id"].(string); ok && id != "" {
+								order = append(order, id)
+							}
+						}
+					}
+				}
+			}
+			if len(order) == 0 {
+				for k := range meta {
+					order = append(order, k)
+				}
+			}
+			for _, id := range order {
+				entry, ok := meta[id].(map[string]any)
+				if !ok {
+					continue
+				}
+				src := digMap(entry, "s")
+				if src == nil {
+					continue
+				}
+				u, _ := src["u"].(string)
+				if u == "" {
+					u, _ = src["gif"].(string)
+				}
+				u = html.UnescapeString(u)
+				if !strings.HasPrefix(u, "http") {
+					continue
+				}
+				items = append(items, media.MediaItem{
+					Kind:     media.KindImage,
+					URL:      u,
+					Filename: fmt.Sprintf("reddit_%s_%02d.jpg", postID, len(items)),
+				})
+				if len(items) >= 10 {
+					break
+				}
+			}
+		}
+	}
+
+	// 3. Direct image/video URL
 	if len(items) == 0 {
 		if direct, ok := post["url_overridden_by_dest"].(string); ok && strings.HasPrefix(direct, "http") {
 			lower := strings.ToLower(direct)
@@ -121,7 +170,30 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		}
 	}
 
+	// 4. Preview image fallback
 	if len(items) == 0 {
+		if prev := digMap(post, "preview"); prev != nil {
+			if imgs, ok := prev["images"].([]any); ok && len(imgs) > 0 {
+				if first, ok := imgs[0].(map[string]any); ok {
+					if src := digMap(first, "source"); src != nil {
+						if u, ok := src["url"].(string); ok && strings.HasPrefix(u, "http") {
+							items = append(items, media.MediaItem{
+								Kind:     media.KindImage,
+								URL:      html.UnescapeString(u),
+								Filename: fmt.Sprintf("reddit_%s.jpg", postID),
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 5. Fallback to vxreddit OpenGraph if JSON had no media
+	if len(items) == 0 {
+		if fb, fbErr := resolveVxRedditOG(ctx, rctx, rawURL, postID); fbErr == nil {
+			return fb, nil
+		}
 		return nil, media.ErrNoMedia
 	}
 
