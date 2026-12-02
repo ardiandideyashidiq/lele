@@ -32,7 +32,7 @@ func FormatCaptionHTML(res *media.MediaResult) string {
 	}
 	header := strings.Join(headerParts, " · ")
 
-	statsLine := formatStats(res.Stats)
+	statsLine := formatStats(res.Platform, res.Stats)
 
 	// Combine Caption and Description cleanly without duplication.
 	body := strings.TrimSpace(res.Caption)
@@ -103,9 +103,22 @@ func FormatProgressBar(phase string, done, total int64, elapsed time.Duration) s
 		icon, html.EscapeString(phase), bar, pct, formatBytes(done), formatBytes(total), speedStr)
 }
 
-func formatStats(s media.MediaStats) string {
+func formatStats(platform media.Platform, s media.MediaStats) string {
 	if !s.HasAny() {
 		return ""
+	}
+	if platform == media.PlatformGitHub {
+		var parts []string
+		if s.Likes > 0 {
+			parts = append(parts, "⭐ "+formatCount(s.Likes))
+		}
+		if s.Shares > 0 {
+			parts = append(parts, "🍴 "+formatCount(s.Shares))
+		}
+		if s.Comments > 0 {
+			parts = append(parts, "🐛 "+formatCount(s.Comments))
+		}
+		return strings.Join(parts, "   ")
 	}
 	var parts []string
 	if s.Likes > 0 {

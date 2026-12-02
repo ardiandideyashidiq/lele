@@ -13,5 +13,6 @@ func All() []registry.Resolver {
 		FacebookMarketplaceResolver{},
 		FacebookResolver{},
 		ThreadsResolver{},
+		GitHubResolver{},
 	}
 }

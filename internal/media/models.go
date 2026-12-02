@@ -11,6 +11,7 @@ const (
 	PlatformReddit    Platform = "reddit"
 	PlatformX         Platform = "x"
 	PlatformThreads   Platform = "threads"
+	PlatformGitHub    Platform = "github"
 	PlatformUnknown   Platform = "unknown"
 )
 
