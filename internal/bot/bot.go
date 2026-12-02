@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tgbot "github.com/go-telegram/bot"
@@ -161,7 +163,7 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 
 	statusMsg, _ := b.SendMessage(ctx, &tgbot.SendMessageParams{
 		ChatID:          msg.Chat.ID,
-		Text:            FormatProgressBar(0, 0),
+		Text:            FormatProgressBar("Downloading", 0, 0, 0),
 		ParseMode:       models.ParseModeHTML,
 		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
 	})
@@ -174,59 +176,90 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 		}()
 	}
 
-	var progMu sync.Mutex
-	lastEdit := time.Now()
-	lastPct := -1
-	onProgress := func(downloaded, total int64) {
-		if statusMsg == nil {
-			return
-		}
-		pct := 0
-		if total > 0 {
-			pct = int(downloaded * 100 / total)
-		}
-		progMu.Lock()
-		shouldEdit := (total > 0 && pct-lastPct >= 10 && time.Since(lastEdit) >= 1200*time.Millisecond) ||
-			time.Since(lastEdit) >= 2*time.Second
-		if shouldEdit {
-			lastPct = pct
-			lastEdit = time.Now()
-		}
-		progMu.Unlock()
-		if shouldEdit {
-			_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
-				ChatID:    msg.Chat.ID,
-				MessageID: statusMsg.ID,
-				Text:      FormatProgressBar(downloaded, total),
-				ParseMode: models.ParseModeHTML,
-			})
+	makeProgressUpdater := func(phase string) func(done, total int64) {
+		started := time.Now()
+		var progMu sync.Mutex
+		lastEdit := time.Time{}
+		lastPct := -1
+		return func(done, total int64) {
+			if statusMsg == nil {
+				return
+			}
+			pct := 0
+			if total > 0 {
+				pct = int(done * 100 / total)
+			}
+			progMu.Lock()
+			now := time.Now()
+			shouldEdit := lastEdit.IsZero() ||
+				(total > 0 && pct-lastPct >= 10 && now.Sub(lastEdit) >= 1200*time.Millisecond) ||
+				now.Sub(lastEdit) >= 2*time.Second
+			if shouldEdit {
+				lastPct = pct
+				lastEdit = now
+			}
+			progMu.Unlock()
+			if shouldEdit {
+				_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
+					ChatID:    msg.Chat.ID,
+					MessageID: statusMsg.ID,
+					Text:      FormatProgressBar(phase, done, total, now.Sub(started)),
+					ParseMode: models.ParseModeHTML,
+				})
+			}
 		}
 	}
 
-	if err := r.eng.Download(ctx, res, tmpDir, onProgress); err != nil {
+	if err := r.eng.Download(ctx, res, tmpDir, makeProgressUpdater("Downloading")); err != nil {
 		slog.Warn("download failed", "url", rawURL, "err", err)
 		return
 	}
 
 	caption := FormatCaptionHTML(res)
+	onUpload := makeProgressUpdater("Uploading")
 
 	if len(res.Items) == 1 {
-		r.sendSingle(ctx, b, msg, res.Items[0], caption)
+		r.sendSingle(ctx, b, msg, res.Items[0], caption, onUpload)
 		return
 	}
-	r.sendGroup(ctx, b, msg, res.Items, caption)
+	r.sendGroup(ctx, b, msg, res.Items, caption, onUpload)
 }
 
-func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Message, item media.MediaItem, caption string) {
+type progressReader struct {
+	r       io.Reader
+	total   int64
+	read    *atomic.Int64
+	onProg  func(done, total int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 && p.onProg != nil {
+		p.onProg(p.read.Add(int64(n)), p.total)
+	}
+	return n, err
+}
+
+func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Message, item media.MediaItem, caption string, onUpload func(done, total int64)) {
 	f, err := os.Open(item.LocalPath)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 
+	var total int64
+	if st, err := f.Stat(); err == nil {
+		total = st.Size()
+	}
+	var uploaded atomic.Int64
 	upload := &models.InputFileUpload{
 		Filename: filepath.Base(item.LocalPath),
-		Data:     bufio.NewReaderSize(f, 256*1024),
+		Data: &progressReader{
+			r:      bufio.NewReaderSize(f, 256*1024),
+			total:  total,
+			read:   &uploaded,
+			onProg: onUpload,
+		},
 	}
 	replyParams := &models.ReplyParameters{MessageID: msg.ID}
 
@@ -253,13 +286,24 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 	}
 }
 
-func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Message, items []media.MediaItem, caption string) {
+func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Message, items []media.MediaItem, caption string, onUpload func(done, total int64)) {
 	var files []*os.File
 	defer func() {
 		for _, f := range files {
 			_ = f.Close()
 		}
 	}()
+
+	var totalSize int64
+	for i, item := range items {
+		if i >= 10 {
+			break
+		}
+		if st, err := os.Stat(item.LocalPath); err == nil {
+			totalSize += st.Size()
+		}
+	}
+	var uploaded atomic.Int64
 
 	var group []models.InputMedia
 	for i, item := range items {
@@ -276,12 +320,18 @@ func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Messag
 		if i == 0 {
 			itemCaption = caption
 		}
+		pr := &progressReader{
+			r:      bufio.NewReaderSize(f, 256*1024),
+			total:  totalSize,
+			read:   &uploaded,
+			onProg: onUpload,
+		}
 		if item.Kind == media.KindImage {
 			group = append(group, &models.InputMediaPhoto{
 				Media:           attach,
 				Caption:         itemCaption,
 				ParseMode:       models.ParseModeHTML,
-				MediaAttachment: bufio.NewReaderSize(f, 256*1024),
+				MediaAttachment: pr,
 			})
 		} else {
 			group = append(group, &models.InputMediaVideo{
@@ -289,7 +339,7 @@ func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Messag
 				Caption:           itemCaption,
 				ParseMode:         models.ParseModeHTML,
 				SupportsStreaming: true,
-				MediaAttachment:   bufio.NewReaderSize(f, 256*1024),
+				MediaAttachment:   pr,
 			})
 		}
 	}

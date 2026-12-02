@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ardiandideyashidiq/lele/internal/media"
 )
@@ -65,8 +66,12 @@ func TestFormatCaptionHTMLAndProgress(t *testing.T) {
 		t.Fatalf("caption too long: %d", len(out))
 	}
 
-	bar := FormatProgressBar(4*1024*1024, 8*1024*1024)
-	if !strings.Contains(bar, "[██████░░░░░░] 50%") {
+	bar := FormatProgressBar("Downloading", 4*1024*1024, 8*1024*1024, 2*time.Second)
+	if !strings.Contains(bar, "[██████░░░░░░] 50%") || !strings.Contains(bar, "2.0 MB/s") {
 		t.Fatalf("unexpected progress bar: %s", bar)
+	}
+	upBar := FormatProgressBar("Uploading", 6*1024*1024, 8*1024*1024, 2*time.Second)
+	if !strings.Contains(upBar, "⬆️ <b>Uploading</b>") || !strings.Contains(upBar, "3.0 MB/s") {
+		t.Fatalf("unexpected upload progress bar: %s", upBar)
 	}
 }

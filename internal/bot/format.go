@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ardiandideyashidiq/lele/internal/media"
@@ -71,13 +72,25 @@ func FormatCaptionHTML(res *media.MediaResult) string {
 	return strings.Join(sections, "\n")
 }
 
-// FormatProgressBar renders a real-time Unicode download progress bar in HTML.
-func FormatProgressBar(downloaded, total int64) string {
+// FormatProgressBar renders a multi-line real-time Unicode progress bar with speed in HTML.
+// phase should be "Downloading" or "Uploading".
+func FormatProgressBar(phase string, done, total int64, elapsed time.Duration) string {
 	const width = 12
-	if total <= 0 {
-		return fmt.Sprintf("⏳ <b>Downloading...</b> <code>%s</code>", formatBytes(downloaded))
+	icon := "⬇️"
+	if strings.EqualFold(phase, "uploading") {
+		icon = "⬆️"
 	}
-	pct := int(downloaded * 100 / total)
+
+	speedStr := "—"
+	if sec := elapsed.Seconds(); sec > 0.05 && done > 0 {
+		speedStr = formatBytes(int64(float64(done)/sec)) + "/s"
+	}
+
+	if total <= 0 {
+		return fmt.Sprintf("%s <b>%s</b>\n📦 %s · ⚡ %s",
+			icon, html.EscapeString(phase), formatBytes(done), speedStr)
+	}
+	pct := int(done * 100 / total)
 	if pct > 100 {
 		pct = 100
 	}
@@ -86,8 +99,8 @@ func FormatProgressBar(downloaded, total int64) string {
 		filled = width
 	}
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
-	return fmt.Sprintf("⏳ <b>Downloading</b>\n<code>[%s] %d%%</code> · %s / %s",
-		bar, pct, formatBytes(downloaded), formatBytes(total))
+	return fmt.Sprintf("%s <b>%s</b>\n<code>[%s] %d%%</code>\n📦 %s / %s · ⚡ %s",
+		icon, html.EscapeString(phase), bar, pct, formatBytes(done), formatBytes(total), speedStr)
 }
 
 func formatStats(s media.MediaStats) string {
