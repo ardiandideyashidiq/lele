@@ -73,9 +73,10 @@ func (ThreadsResolver) Resolve(ctx context.Context, rctx *registry.ResolveContex
 			}
 		}
 		if len(items) > 0 {
+			author, stats := igMeta(node)
 			return &media.MediaResult{
 				Platform: media.PlatformThreads, SourceURL: rawURL, Resolver: "threads-embedded-graphql",
-				Caption: igCaption(node), Items: items,
+				Author: author, Caption: igCaption(node), Stats: stats, Items: items,
 			}, nil
 		}
 	}
@@ -86,9 +87,10 @@ func (ThreadsResolver) Resolve(ctx context.Context, rctx *registry.ResolveContex
 		return ok && len(arr) > 0
 	}); node != nil {
 		if u := bestByArea(node["video_versions"]); u != "" {
+			author, stats := igMeta(node)
 			return &media.MediaResult{
 				Platform: media.PlatformThreads, SourceURL: rawURL, Resolver: "threads-embedded-graphql",
-				Caption: igCaption(node),
+				Author: author, Caption: igCaption(node), Stats: stats,
 				Items: []media.MediaItem{{
 					Kind: media.KindVideo, URL: u, Filename: "threads_video.mp4", Headers: referer,
 				}},
@@ -107,9 +109,10 @@ func (ThreadsResolver) Resolve(ctx context.Context, rctx *registry.ResolveContex
 	}); node != nil {
 		iv := node["image_versions2"].(map[string]any)
 		if u := bestByArea(iv["candidates"]); u != "" {
+			author, stats := igMeta(node)
 			return &media.MediaResult{
 				Platform: media.PlatformThreads, SourceURL: rawURL, Resolver: "threads-embedded-graphql",
-				Caption: igCaption(node),
+				Author: author, Caption: igCaption(node), Stats: stats,
 				Items: []media.MediaItem{{
 					Kind: media.KindImage, URL: u, Filename: "threads_photo.jpg", Headers: referer,
 				}},

@@ -197,13 +197,30 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 		return nil, media.ErrNoMedia
 	}
 
+	author, _ := post["author"].(string)
+	sub, _ := post["subreddit"].(string)
+	if sub != "" && author != "" {
+		author = fmt.Sprintf("r/%s · u/%s", sub, author)
+	} else if author != "" {
+		author = "u/" + author
+	}
+	selftext, _ := post["selftext"].(string)
+	ups, _ := post["ups"].(float64)
+	numComments, _ := post["num_comments"].(float64)
+
 	return &media.MediaResult{
-		Platform:  media.PlatformReddit,
-		SourceURL: rawURL,
-		Resolver:  "reddit-json",
-		Title:     extractors.CleanCaption(title),
-		Caption:   extractors.CleanCaption(title),
-		Items:     items,
+		Platform:    media.PlatformReddit,
+		SourceURL:   rawURL,
+		Resolver:    "reddit-json",
+		Title:       extractors.CleanCaption(title),
+		Author:      author,
+		Caption:     extractors.CleanCaption(title),
+		Description: extractors.CleanCaption(selftext),
+		Stats: media.MediaStats{
+			Likes:    int64(ups),
+			Comments: int64(numComments),
+		},
+		Items: items,
 	}, nil
 }
 

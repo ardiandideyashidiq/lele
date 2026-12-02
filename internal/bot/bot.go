@@ -161,7 +161,8 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 
 	statusMsg, _ := b.SendMessage(ctx, &tgbot.SendMessageParams{
 		ChatID:          msg.Chat.ID,
-		Text:            "⏳ Downloading...",
+		Text:            FormatProgressBar(0, 0),
+		ParseMode:       models.ParseModeHTML,
 		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
 	})
 	if statusMsg != nil {
@@ -175,14 +176,18 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 
 	var progMu sync.Mutex
 	lastEdit := time.Now()
-	lastPct := 0
+	lastPct := -1
 	onProgress := func(downloaded, total int64) {
-		if statusMsg == nil || total <= 0 {
+		if statusMsg == nil {
 			return
 		}
-		pct := int(downloaded * 100 / total)
+		pct := 0
+		if total > 0 {
+			pct = int(downloaded * 100 / total)
+		}
 		progMu.Lock()
-		shouldEdit := pct-lastPct >= 25 || time.Since(lastEdit) >= 6*time.Second
+		shouldEdit := (total > 0 && pct-lastPct >= 10 && time.Since(lastEdit) >= 1200*time.Millisecond) ||
+			time.Since(lastEdit) >= 2*time.Second
 		if shouldEdit {
 			lastPct = pct
 			lastEdit = time.Now()
@@ -192,7 +197,8 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 			_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
 				ChatID:    msg.Chat.ID,
 				MessageID: statusMsg.ID,
-				Text:      fmt.Sprintf("⏳ Downloading... %d%%", pct),
+				Text:      FormatProgressBar(downloaded, total),
+				ParseMode: models.ParseModeHTML,
 			})
 		}
 	}
@@ -202,10 +208,7 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 		return
 	}
 
-	caption := res.Caption
-	if len(caption) > 1000 {
-		caption = caption[:1000] + "…"
-	}
+	caption := FormatCaptionHTML(res)
 
 	if len(res.Items) == 1 {
 		r.sendSingle(ctx, b, msg, res.Items[0], caption)
@@ -232,6 +235,7 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 			ChatID:          msg.Chat.ID,
 			Photo:           upload,
 			Caption:         caption,
+			ParseMode:       models.ParseModeHTML,
 			ReplyParameters: replyParams,
 		})
 	} else {
@@ -239,6 +243,7 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 			ChatID:            msg.Chat.ID,
 			Video:             upload,
 			Caption:           caption,
+			ParseMode:         models.ParseModeHTML,
 			SupportsStreaming: true,
 			ReplyParameters:   replyParams,
 		})
@@ -275,12 +280,14 @@ func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Messag
 			group = append(group, &models.InputMediaPhoto{
 				Media:           attach,
 				Caption:         itemCaption,
+				ParseMode:       models.ParseModeHTML,
 				MediaAttachment: bufio.NewReaderSize(f, 256*1024),
 			})
 		} else {
 			group = append(group, &models.InputMediaVideo{
 				Media:             attach,
 				Caption:           itemCaption,
+				ParseMode:         models.ParseModeHTML,
 				SupportsStreaming: true,
 				MediaAttachment:   bufio.NewReaderSize(f, 256*1024),
 			})
@@ -346,10 +353,7 @@ func SendURL(ctx context.Context, cfg Config, eng *engine.Engine, chatID int64, 
 	}
 	tDownload := time.Since(t1)
 
-	caption := res.Caption
-	if len(caption) > 1000 {
-		caption = caption[:1000] + "…"
-	}
+	caption := FormatCaptionHTML(res)
 
 	t2 := time.Now()
 	if len(res.Items) == 1 {
@@ -364,9 +368,9 @@ func SendURL(ctx context.Context, cfg Config, eng *engine.Engine, chatID int64, 
 			Data:     bufio.NewReaderSize(f, 256*1024),
 		}
 		if item.Kind == media.KindImage {
-			_, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{ChatID: chatID, Photo: upload, Caption: caption})
+			_, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{ChatID: chatID, Photo: upload, Caption: caption, ParseMode: models.ParseModeHTML})
 		} else {
-			_, err = b.SendVideo(ctx, &tgbot.SendVideoParams{ChatID: chatID, Video: upload, Caption: caption, SupportsStreaming: true})
+			_, err = b.SendVideo(ctx, &tgbot.SendVideoParams{ChatID: chatID, Video: upload, Caption: caption, ParseMode: models.ParseModeHTML, SupportsStreaming: true})
 		}
 		if err == nil {
 			fmt.Printf("[%s/%s] items=1 resolve=%s download=%s upload=%s total=%s\n",
@@ -402,12 +406,14 @@ func SendURL(ctx context.Context, cfg Config, eng *engine.Engine, chatID int64, 
 			group = append(group, &models.InputMediaPhoto{
 				Media:           attach,
 				Caption:         itemCaption,
+				ParseMode:       models.ParseModeHTML,
 				MediaAttachment: bufio.NewReaderSize(f, 256*1024),
 			})
 		} else {
 			group = append(group, &models.InputMediaVideo{
 				Media:             attach,
 				Caption:           itemCaption,
+				ParseMode:         models.ParseModeHTML,
 				SupportsStreaming: true,
 				MediaAttachment:   bufio.NewReaderSize(f, 256*1024),
 			})

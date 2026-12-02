@@ -96,12 +96,16 @@ func (y YouTubeResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 
 	title := extractors.CleanCaption(video.Title)
 	return &media.MediaResult{
-		Platform:  media.PlatformYouTube,
-		SourceURL: rawURL,
-		Resolver:  "youtube-kkdai",
-		Title:     title,
-		Author:    video.Author,
-		Caption:   title,
+		Platform:    media.PlatformYouTube,
+		SourceURL:   rawURL,
+		Resolver:    "youtube-kkdai",
+		Title:       title,
+		Author:      video.Author,
+		Caption:     title,
+		Description: extractors.CleanCaption(video.Description),
+		Stats: media.MediaStats{
+			Views: int64(video.Views),
+		},
 		Items: []media.MediaItem{{
 			Kind:     media.KindVideo,
 			URL:      streamURL,

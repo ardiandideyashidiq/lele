@@ -266,3 +266,26 @@ func igCaption(node map[string]any) string {
 	}
 	return ""
 }
+
+func igMeta(node map[string]any) (string, media.MediaStats) {
+	author := ""
+	if u, ok := node["user"].(map[string]any); ok {
+		if uname, ok := u["username"].(string); ok && uname != "" {
+			author = "@" + uname
+		}
+	}
+	st := media.MediaStats{
+		Likes:    toInt64(node["like_count"]),
+		Comments: toInt64(node["comment_count"]),
+		Views:    toInt64(node["play_count"]),
+	}
+	if tpa, ok := node["text_post_app_info"].(map[string]any); ok {
+		if c := toInt64(tpa["direct_reply_count"]); c > st.Comments {
+			st.Comments = c
+		}
+		if s := toInt64(tpa["repost_count"]); s > st.Shares {
+			st.Shares = s
+		}
+	}
+	return author, st
+}

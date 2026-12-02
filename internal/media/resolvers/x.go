@@ -62,7 +62,13 @@ func (XResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, raw
 	}
 
 	var payload struct {
-		Text         string `json:"text"`
+		Text              string `json:"text"`
+		FavoriteCount     int64  `json:"favorite_count"`
+		ConversationCount int64  `json:"conversation_count"`
+		User              struct {
+			Name       string `json:"name"`
+			ScreenName string `json:"screen_name"`
+		} `json:"user"`
 		MediaDetails []struct {
 			MediaURLHTTPS string `json:"media_url_https"`
 			VideoInfo     *struct {
@@ -119,11 +125,22 @@ func (XResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, raw
 		return nil, media.ErrNoMedia
 	}
 
+	author := payload.User.ScreenName
+	if author != "" {
+		author = "@" + author
+	} else {
+		author = payload.User.Name
+	}
 	return &media.MediaResult{
 		Platform:  media.PlatformX,
 		SourceURL: rawURL,
 		Resolver:  "x-syndication",
+		Author:    author,
 		Caption:   extractors.CleanCaption(payload.Text),
-		Items:     items,
+		Stats: media.MediaStats{
+			Likes:    payload.FavoriteCount,
+			Comments: payload.ConversationCount,
+		},
+		Items: items,
 	}, nil
 }

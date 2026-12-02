@@ -45,7 +45,7 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 	}
 
 	page := string(resp.Body)
-	sources, caption := parseTikTokSSR(page)
+	sources, caption, author, stats := parseTikTokSSR(page)
 	if len(sources) > 0 {
 		dlHeaders := map[string]string{
 			"Referer":    "https://www.tiktok.com/",
@@ -58,7 +58,9 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 			Platform:  media.PlatformTikTok,
 			SourceURL: rawURL,
 			Resolver:  "tiktok-ssr",
+			Author:    author,
 			Caption:   caption,
+			Stats:     stats,
 			Items: []media.MediaItem{{
 				Kind:     media.KindVideo,
 				URL:      sources[0],
@@ -100,19 +102,19 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 	return nil, media.ErrNoMedia
 }
 
-func parseTikTokSSR(page string) ([]string, string) {
+func parseTikTokSSR(page string) ([]string, string, string, media.MediaStats) {
 	marker := ""
 	if strings.Contains(page, "__UNIVERSAL_DATA_FOR_REHYDRATION__") {
 		marker = "__UNIVERSAL_DATA_FOR_REHYDRATION__"
 	} else if strings.Contains(page, "SIGI_STATE") {
 		marker = "SIGI_STATE"
 	} else {
-		return nil, ""
+		return nil, "", "", media.MediaStats{}
 	}
 
 	data := extractors.BalancedObject(page, marker)
 	if data == nil {
-		return nil, ""
+		return nil, "", "", media.MediaStats{}
 	}
 
 	var item map[string]any
@@ -129,7 +131,7 @@ func parseTikTokSSR(page string) ([]string, string) {
 		}
 	}
 	if item == nil {
-		return nil, ""
+		return nil, "", "", media.MediaStats{}
 	}
 
 	var sources []string
@@ -160,7 +162,32 @@ func parseTikTokSSR(page string) ([]string, string) {
 	}
 
 	desc, _ := item["desc"].(string)
-	return dedupHTTP(sources), extractors.CleanCaption(desc)
+	author := ""
+	if am, ok := item["author"].(map[string]any); ok {
+		if uid, ok := am["uniqueId"].(string); ok && uid != "" {
+			author = "@" + uid
+		}
+	}
+	var st media.MediaStats
+	if sm, ok := item["stats"].(map[string]any); ok {
+		st.Likes = toInt64(sm["diggCount"])
+		st.Comments = toInt64(sm["commentCount"])
+		st.Shares = toInt64(sm["shareCount"])
+		st.Views = toInt64(sm["playCount"])
+	}
+	return dedupHTTP(sources), extractors.CleanCaption(desc), author, st
+}
+
+func toInt64(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	}
+	return 0
 }
 
 func fetchTikWM(ctx context.Context, rctx *registry.ResolveContext, targetURL string) ([]string, string, error) {

@@ -2,7 +2,10 @@ package bot
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
 )
 
 func TestStorageAllowDenyPersistence(t *testing.T) {
@@ -36,5 +39,34 @@ func TestExtractURLs(t *testing.T) {
 	got := ExtractURLs(text, 10)
 	if len(got) != 2 || got[0] != "https://x.com/u/status/1" || got[1] != "https://youtu.be/abc12345678" {
 		t.Fatalf("unexpected URLs: %+v", got)
+	}
+}
+
+func TestFormatCaptionHTMLAndProgress(t *testing.T) {
+	res := &media.MediaResult{
+		Platform:    media.PlatformYouTube,
+		SourceURL:   "https://youtu.be/abc",
+		Author:      "Creator <1>",
+		Caption:     "Title",
+		Description: strings.Repeat("Long description line.\n", 8),
+		Stats:       media.MediaStats{Likes: 1500, Comments: 42, Views: 2_300_000},
+	}
+	out := FormatCaptionHTML(res)
+	if !strings.Contains(out, "<b>Creator &lt;1&gt;</b>") {
+		t.Fatalf("missing escaped author: %s", out)
+	}
+	if !strings.Contains(out, "<blockquote expandable>") {
+		t.Fatalf("expected expandable blockquote: %s", out)
+	}
+	if !strings.Contains(out, "❤️ 1.5K") || !strings.Contains(out, "👁️ 2.3M") {
+		t.Fatalf("missing formatted stats: %s", out)
+	}
+	if len(out) > maxTelegramCaption {
+		t.Fatalf("caption too long: %d", len(out))
+	}
+
+	bar := FormatProgressBar(4*1024*1024, 8*1024*1024)
+	if !strings.Contains(bar, "[██████░░░░░░] 50%") {
+		t.Fatalf("unexpected progress bar: %s", bar)
 	}
 }
