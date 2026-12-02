@@ -47,6 +47,13 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 	page := string(resp.Body)
 	sources, caption := parseTikTokSSR(page)
 	if len(sources) > 0 {
+		dlHeaders := map[string]string{
+			"Referer":    "https://www.tiktok.com/",
+			"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0",
+		}
+		if ck := mergeCookies(headers["Cookie"], resp.Headers.Values("Set-Cookie")); ck != "" {
+			dlHeaders["Cookie"] = ck
+		}
 		return &media.MediaResult{
 			Platform:  media.PlatformTikTok,
 			SourceURL: rawURL,
@@ -56,7 +63,7 @@ func (TikTokResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 				Kind:     media.KindVideo,
 				URL:      sources[0],
 				Filename: "tiktok_video.mp4",
-				Headers:  map[string]string{"Referer": "https://www.tiktok.com/"},
+				Headers:  dlHeaders,
 			}},
 		}, nil
 	}
@@ -220,4 +227,17 @@ func dedupHTTP(urls []string) []string {
 		out = append(out, u)
 	}
 	return out
+}
+
+func mergeCookies(existing string, setCookies []string) string {
+	var parts []string
+	if existing != "" {
+		parts = append(parts, existing)
+	}
+	for _, sc := range setCookies {
+		if nv, _, _ := strings.Cut(sc, ";"); strings.Contains(nv, "=") {
+			parts = append(parts, strings.TrimSpace(nv))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
