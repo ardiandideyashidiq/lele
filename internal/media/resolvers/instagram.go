@@ -74,9 +74,10 @@ func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 			}
 		}
 		if len(items) > 0 {
+			author, stats := igMeta(node)
 			return &media.MediaResult{
 				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embedded-graphql",
-				Caption: igCaption(node), Items: items,
+				Author: author, Caption: igCaption(node), Stats: stats, Items: items,
 			}, nil
 		}
 	}
@@ -87,9 +88,10 @@ func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 		return ok && len(arr) > 0
 	}); node != nil {
 		if u := bestByArea(node["video_versions"]); u != "" {
+			author, stats := igMeta(node)
 			return &media.MediaResult{
 				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embedded-graphql",
-				Caption: igCaption(node),
+				Author: author, Caption: igCaption(node), Stats: stats,
 				Items: []media.MediaItem{{
 					Kind: media.KindVideo, URL: u, Filename: "instagram_reel.mp4", Headers: referer,
 				}},
@@ -108,9 +110,10 @@ func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 	}); node != nil {
 		iv := node["image_versions2"].(map[string]any)
 		if u := bestByArea(iv["candidates"]); u != "" {
+			author, stats := igMeta(node)
 			return &media.MediaResult{
 				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embedded-graphql",
-				Caption: igCaption(node),
+				Author: author, Caption: igCaption(node), Stats: stats,
 				Items: []media.MediaItem{{
 					Kind: media.KindImage, URL: u, Filename: "instagram_photo.jpg", Headers: referer,
 				}},
@@ -154,11 +157,15 @@ func parseInstagramOG(body []byte, rawURL, via string) *media.MediaResult {
 	if len(items) == 0 {
 		return nil
 	}
+	caption := extractors.CleanCaption(og["og:description"])
+	if caption == "" {
+		caption = extractors.CleanCaption(og["og:title"])
+	}
 	return &media.MediaResult{
 		Platform:  media.PlatformInstagram,
 		SourceURL: rawURL,
 		Resolver:  via,
-		Caption:   extractors.CleanCaption(og["og:description"]),
+		Caption:   caption,
 		Items:     items,
 	}
 }

@@ -23,6 +23,12 @@ var (
 	fbMarketTitleRe = regexp.MustCompile(`"marketplace_listing_title"\s*:\s*"([^"]+)"`)
 	fbMarketDescRe  = regexp.MustCompile(`"redacted_description"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"`)
 	fbPriceAnyRe    = regexp.MustCompile(`"formatted_amount(?:_zeros_stripped)?"\s*:\s*"([^"]+)"`)
+	fbMessageTextRe = regexp.MustCompile(`"message"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"`)
+	fbActorNameRe   = regexp.MustCompile(`"actors"\s*:\s*\[\s*\{[^}]*"name"\s*:\s*"([^"]+)"`)
+	fbSellerNameRe  = regexp.MustCompile(`"marketplace_listing_seller"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"`)
+	fbReactCountRe  = regexp.MustCompile(`"reaction_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)`)
+	fbCommentCntRe  = regexp.MustCompile(`"total_comment_count"\s*:\s*(\d+)`)
+	fbShareCntRe    = regexp.MustCompile(`"share_count"\s*:\s*\{\s*"count"\s*:\s*(\d+)`)
 )
 
 // FacebookResolver resolves Facebook videos/reels via early-abort SSR HTML scanning.
@@ -54,6 +60,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 
 	page := string(resp.Body)
 	caption := extractFacebookCaption(page)
+	author, stats := extractFacebookMeta(page)
 	referer := map[string]string{"Referer": "https://www.facebook.com/"}
 
 	// 1. Video (HD preferred over SD)
@@ -68,7 +75,9 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 			Platform:  media.PlatformFacebook,
 			SourceURL: rawURL,
 			Resolver:  "facebook-ssr",
+			Author:    author,
 			Caption:   caption,
+			Stats:     stats,
 			Items: []media.MediaItem{{
 				Kind:     media.KindVideo,
 				URL:      chosen,
@@ -124,7 +133,9 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 		Platform:  media.PlatformFacebook,
 		SourceURL: rawURL,
 		Resolver:  "facebook-ssr",
+		Author:    author,
 		Caption:   caption,
+		Stats:     stats,
 		Items:     items,
 	}, nil
 }
@@ -148,6 +159,8 @@ func extractFacebookCaption(page string) string {
 	}
 	if m := fbMarketDescRe.FindStringSubmatch(page); len(m) == 2 {
 		desc = unescapeJSONText(m[1])
+	} else if m := fbMessageTextRe.FindStringSubmatch(page); len(m) == 2 {
+		desc = unescapeJSONText(m[1])
 	}
 
 	var parts []string
@@ -162,6 +175,26 @@ func extractFacebookCaption(page string) string {
 		parts = append(parts, desc)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func extractFacebookMeta(page string) (string, media.MediaStats) {
+	author := ""
+	if m := fbSellerNameRe.FindStringSubmatch(page); len(m) == 2 {
+		author = unescapeJSONText(m[1])
+	} else if m := fbActorNameRe.FindStringSubmatch(page); len(m) == 2 {
+		author = unescapeJSONText(m[1])
+	}
+	var st media.MediaStats
+	if m := fbReactCountRe.FindStringSubmatch(page); len(m) == 2 {
+		st.Likes, _ = strconv.ParseInt(m[1], 10, 64)
+	}
+	if m := fbCommentCntRe.FindStringSubmatch(page); len(m) == 2 {
+		st.Comments, _ = strconv.ParseInt(m[1], 10, 64)
+	}
+	if m := fbShareCntRe.FindStringSubmatch(page); len(m) == 2 {
+		st.Shares, _ = strconv.ParseInt(m[1], 10, 64)
+	}
+	return author, st
 }
 
 func unescapeJSONText(raw string) string {
