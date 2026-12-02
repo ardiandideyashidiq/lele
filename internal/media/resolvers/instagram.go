@@ -17,6 +17,9 @@ import (
 var (
 	igHostRe      = regexp.MustCompile(`(?i)^https?://(?:[a-z0-9-]+\.)*(?:instagram|ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
 	igMirrorRe    = regexp.MustCompile(`(?i)^(https?://)(?:[a-z0-9-]+\.)*(?:ddinstagram|kkinstagram|eeinstagram|instagramez)\.com/`)
+	igShortcodeRe = regexp.MustCompile(`(?i)/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)`)
+	igEmbedImgRe  = regexp.MustCompile(`(?i)class=["'][^"']*EmbeddedMediaImage[^"']*["'][^>]+src=["'](https?://[^"']+)["']`)
+	igEmbedUserRe = regexp.MustCompile(`(?i)class=["'][^"']*UsernameText[^"']*["'][^>]*>([^<]+)<`)
 	igOGStatsRe   = regexp.MustCompile(`(?i)^([\d.,]+\s*[KMBkmb]?)\s+likes?,\s+([\d.,]+\s*[KMBkmb]?)\s+comments?\s*-\s*([^\s]+)\s+on\s+[^:]+:\s*"?([\s\S]*?)"?$`)
 	igOGTitleAtRe = regexp.MustCompile(`\(@([A-Za-z0-9._]+)\)`)
 )
@@ -32,10 +35,8 @@ func (InstagramResolver) CanHandle(rawURL string) bool {
 
 func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext, rawURL string) (*media.MediaResult, error) {
 	targetURL := igMirrorRe.ReplaceAllString(rawURL, "${1}www.instagram.com/")
+	// Always resolve Instagram anonymously (no Cookie header) to avoid account bans.
 	headers := map[string]string{}
-	if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformInstagram)); cookieHdr != "" {
-		headers["Cookie"] = cookieHdr
-	}
 
 	needles := [][]byte{
 		[]byte("video_versions"),
@@ -123,7 +124,17 @@ func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 		}
 	}
 
-	// 4. OpenGraph fallback (direct page, then kkinstagram.com for datacenter IPs)
+	// 4. Anonymous /p/<shortcode>/embed/captioned/ fallback (cookie-less, resilient on datacenter IPs)
+	if m := igShortcodeRe.FindStringSubmatch(targetURL); len(m) == 2 {
+		embedURL := fmt.Sprintf("https://www.instagram.com/p/%s/embed/captioned/", m[1])
+		if eResp, eErr := rctx.Client.GetSSR(ctx, embedURL, nil); eErr == nil && eResp.StatusCode == 200 {
+			if fb := parseInstagramEmbed(eResp.Body, rawURL); fb != nil {
+				return fb, nil
+			}
+		}
+	}
+
+	// 5. OpenGraph fallback (direct page, then kkinstagram.com for datacenter IPs)
 	if fb := parseInstagramOG(resp.Body, rawURL, "instagram-og"); fb != nil {
 		return fb, nil
 	}
@@ -188,6 +199,64 @@ func parseInstagramOG(body []byte, rawURL, via string) *media.MediaResult {
 		Stats:     stats,
 		Items:     items,
 	}
+}
+
+func parseInstagramEmbed(body []byte, rawURL string) *media.MediaResult {
+	page := string(body)
+	referer := map[string]string{"Referer": "https://www.instagram.com/"}
+
+	if idx := strings.Index(page, "gql_data"); idx >= 0 {
+		if obj := extractors.BalancedObject(page[idx:], "gql_data"); obj != nil {
+			var nodes []map[string]any
+			collectMaps(obj, &nodes)
+			if node := findNode(nodes, func(m map[string]any) bool {
+				u, _ := m["video_url"].(string)
+				return strings.HasPrefix(u, "http")
+			}); node != nil {
+				u, _ := node["video_url"].(string)
+				author, stats := igMeta(node)
+				return &media.MediaResult{
+					Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embed",
+					Author: author, Caption: igCaption(node), Stats: stats,
+					Items: []media.MediaItem{{
+						Kind: media.KindVideo, URL: u, Filename: "instagram_reel.mp4", Headers: referer,
+					}},
+				}
+			}
+			if node := findNode(nodes, func(m map[string]any) bool {
+				u, _ := m["display_url"].(string)
+				return strings.HasPrefix(u, "http")
+			}); node != nil {
+				u, _ := node["display_url"].(string)
+				author, stats := igMeta(node)
+				return &media.MediaResult{
+					Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embed",
+					Author: author, Caption: igCaption(node), Stats: stats,
+					Items: []media.MediaItem{{
+						Kind: media.KindImage, URL: u, Filename: "instagram_photo.jpg", Headers: referer,
+					}},
+				}
+			}
+		}
+	}
+
+	if m := igEmbedImgRe.FindStringSubmatch(page); len(m) == 2 {
+		img := html.UnescapeString(m[1])
+		if strings.HasPrefix(img, "http") && !strings.Contains(img, "static.cdninstagram.com/rsrc.php") {
+			author := ""
+			if um := igEmbedUserRe.FindStringSubmatch(page); len(um) == 2 {
+				author = "@" + strings.TrimSpace(um[1])
+			}
+			return &media.MediaResult{
+				Platform: media.PlatformInstagram, SourceURL: rawURL, Resolver: "instagram-embed",
+				Author: author,
+				Items: []media.MediaItem{{
+					Kind: media.KindImage, URL: img, Filename: "instagram_photo.jpg", Headers: referer,
+				}},
+			}
+		}
+	}
+	return nil
 }
 
 func scanJSONScripts(page []byte, needles [][]byte) []map[string]any {
