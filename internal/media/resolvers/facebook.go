@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
@@ -21,6 +22,7 @@ var (
 	fbOGImageRe     = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']`)
 	fbMarketTitleRe = regexp.MustCompile(`"marketplace_listing_title"\s*:\s*"([^"]+)"`)
 	fbMarketDescRe  = regexp.MustCompile(`"redacted_description"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"`)
+	fbPriceAnyRe    = regexp.MustCompile(`"formatted_amount(?:_zeros_stripped)?"\s*:\s*"([^"]+)"`)
 )
 
 // FacebookResolver resolves Facebook videos/reels via early-abort SSR HTML scanning.
@@ -141,7 +143,7 @@ func extractFacebookCaption(page string) string {
 	} else if m := fbOGRe.FindStringSubmatch(page); len(m) == 2 {
 		title = extractors.CleanCaption(m[1])
 	}
-	if m := fbMarketPriceRe.FindStringSubmatch(page); len(m) == 2 {
+	if m := fbPriceAnyRe.FindStringSubmatch(page); len(m) == 2 {
 		price = unescapeJSONText(m[1])
 	}
 	if m := fbMarketDescRe.FindStringSubmatch(page); len(m) == 2 {
@@ -163,8 +165,12 @@ func extractFacebookCaption(page string) string {
 }
 
 func unescapeJSONText(raw string) string {
+	if unquoted, err := strconv.Unquote(`"` + raw + `"`); err == nil {
+		return extractors.CleanCaption(unquoted)
+	}
 	s := strings.ReplaceAll(raw, `\n`, "\n")
 	s = strings.ReplaceAll(s, `\/`, `/`)
 	s = strings.ReplaceAll(s, `\"`, `"`)
+	s = strings.ReplaceAll(s, `\u0025`, `%`)
 	return extractors.CleanCaption(s)
 }

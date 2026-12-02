@@ -61,9 +61,16 @@ const (
 // - api: standard HTTP/2 pooled client for JSON APIs and CDN downloads
 // - ssr: Firefox TLS-impersonated client with manual response streaming
 type DualClient struct {
-	api    *req.Client
-	ssr    *req.Client
-	bridge *wsproxy.Bridge
+	api      *req.Client
+	ssr      *req.Client
+	bridge   *wsproxy.Bridge
+	proxyURL string
+}
+
+// EffectiveProxyURL returns the active HTTP/SOCKS5 proxy URL (including the
+// local wsproxy HTTP CONNECT bridge URL when trojan:// or vless:// is configured).
+func (d *DualClient) EffectiveProxyURL() string {
+	return d.proxyURL
 }
 
 // NewDualClient creates a DualClient configured from media.Settings.
@@ -107,7 +114,7 @@ func NewDualClient(cfg media.Settings) *DualClient {
 		ssr.SetProxyURL(proxyURL)
 	}
 
-	return &DualClient{api: api, ssr: ssr, bridge: bridge}
+	return &DualClient{api: api, ssr: ssr, bridge: bridge, proxyURL: proxyURL}
 }
 
 func (d *DualClient) Get(ctx context.Context, rawURL string, headers map[string]string) (*Response, error) {

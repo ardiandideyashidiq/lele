@@ -47,15 +47,31 @@ func (y YouTubeResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 	client := y.fetcher
 	if client == nil {
 		ytClient := &youtube.Client{}
-		if rctx != nil && rctx.Settings.Proxy != "" {
-			if pURL, err := url.Parse(rctx.Settings.Proxy); err == nil && (pURL.Scheme == "http" || pURL.Scheme == "https" || pURL.Scheme == "socks5") {
-				ytClient.HTTPClient = &http.Client{
-					Timeout: rctx.Settings.Timeout,
-					Transport: &http.Transport{
-						Proxy: http.ProxyURL(pURL),
-					},
-				}
+		baseTransport := http.DefaultTransport.(*http.Transport).Clone()
+		proxyStr := ""
+		if rctx != nil {
+			if pp, ok := rctx.Client.(interface{ EffectiveProxyURL() string }); ok {
+				proxyStr = pp.EffectiveProxyURL()
 			}
+			if proxyStr == "" {
+				proxyStr = rctx.Settings.Proxy
+			}
+		}
+		if proxyStr != "" {
+			if pURL, err := url.Parse(proxyStr); err == nil && (pURL.Scheme == "http" || pURL.Scheme == "https" || pURL.Scheme == "socks5") {
+				baseTransport.Proxy = http.ProxyURL(pURL)
+			}
+		}
+		var rt http.RoundTripper = baseTransport
+		if rctx != nil && rctx.Cookies != nil {
+			if cookieHdr := rctx.Cookies.CookieHeader(string(media.PlatformYouTube)); cookieHdr != "" {
+				rt = &cookieRoundTripper{base: baseTransport, cookie: cookieHdr}
+			}
+		}
+		timeout := rctx.Settings.Timeout
+		ytClient.HTTPClient = &http.Client{
+			Timeout:   timeout,
+			Transport: rt,
 		}
 		client = ytClient
 	}
@@ -120,4 +136,17 @@ func bestMP4(list youtube.FormatList) *youtube.Format {
 		}
 	}
 	return best
+}
+
+type cookieRoundTripper struct {
+	base   http.RoundTripper
+	cookie string
+}
+
+func (c *cookieRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if clone.Header.Get("Cookie") == "" {
+		clone.Header.Set("Cookie", c.cookie)
+	}
+	return c.base.RoundTrip(clone)
 }
