@@ -17,8 +17,10 @@ var (
 	fbHDRe       = regexp.MustCompile(`"browser_native_hd_url"\s*:\s*"([^"]+)"`)
 	fbSDRe       = regexp.MustCompile(`"browser_native_sd_url"\s*:\s*"([^"]+)"`)
 	fbPhotoRe    = regexp.MustCompile(`"(?:photo_image|viewer_image|image)"\s*:\s*\{\s*"uri"\s*:\s*"(https?:\\?/\\?/scontent[^"]+)"`)
-	fbOGRe       = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']`)
-	fbOGImageRe  = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']`)
+	fbOGRe          = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']`)
+	fbOGImageRe     = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']`)
+	fbMarketTitleRe = regexp.MustCompile(`"marketplace_listing_title"\s*:\s*"([^"]+)"`)
+	fbMarketDescRe  = regexp.MustCompile(`"redacted_description"\s*:\s*\{\s*"text"\s*:\s*"([^"]+)"`)
 )
 
 // FacebookResolver resolves Facebook videos/reels via early-abort SSR HTML scanning.
@@ -49,10 +51,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	}
 
 	page := string(resp.Body)
-	caption := ""
-	if m := fbOGRe.FindStringSubmatch(page); len(m) == 2 {
-		caption = extractors.CleanCaption(m[1])
-	}
+	caption := extractFacebookCaption(page)
 	referer := map[string]string{"Referer": "https://www.facebook.com/"}
 
 	// 1. Video (HD preferred over SD)
@@ -133,4 +132,39 @@ func unescapeJSONURL(raw string) string {
 	s = strings.ReplaceAll(s, `\u0025`, `%`)
 	s = strings.ReplaceAll(s, `\u0026`, `&`)
 	return html.UnescapeString(s)
+}
+
+func extractFacebookCaption(page string) string {
+	var title, price, desc string
+	if m := fbMarketTitleRe.FindStringSubmatch(page); len(m) == 2 {
+		title = unescapeJSONText(m[1])
+	} else if m := fbOGRe.FindStringSubmatch(page); len(m) == 2 {
+		title = extractors.CleanCaption(m[1])
+	}
+	if m := fbMarketPriceRe.FindStringSubmatch(page); len(m) == 2 {
+		price = unescapeJSONText(m[1])
+	}
+	if m := fbMarketDescRe.FindStringSubmatch(page); len(m) == 2 {
+		desc = unescapeJSONText(m[1])
+	}
+
+	var parts []string
+	if title != "" && price != "" {
+		parts = append(parts, title+" — "+price)
+	} else if title != "" {
+		parts = append(parts, title)
+	} else if price != "" {
+		parts = append(parts, price)
+	}
+	if desc != "" {
+		parts = append(parts, desc)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func unescapeJSONText(raw string) string {
+	s := strings.ReplaceAll(raw, `\n`, "\n")
+	s = strings.ReplaceAll(s, `\/`, `/`)
+	s = strings.ReplaceAll(s, `\"`, `"`)
+	return extractors.CleanCaption(s)
 }
