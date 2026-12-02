@@ -12,10 +12,12 @@ import (
 )
 
 var (
-	fbHostRe = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|mbasic|web)\.)?(?:facebook\.com|fb\.watch|fb\.com)/`)
-	fbHDRe   = regexp.MustCompile(`"browser_native_hd_url"\s*:\s*"([^"]+)"`)
-	fbSDRe   = regexp.MustCompile(`"browser_native_sd_url"\s*:\s*"([^"]+)"`)
-	fbOGRe   = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']`)
+	fbHostRe     = regexp.MustCompile(`(?i)^https?://(?:(?:www|m|mbasic|web)\.)?(?:facebook\.com|fb\.watch|fb\.com)/`)
+	fbHDRe       = regexp.MustCompile(`"browser_native_hd_url"\s*:\s*"([^"]+)"`)
+	fbSDRe       = regexp.MustCompile(`"browser_native_sd_url"\s*:\s*"([^"]+)"`)
+	fbPhotoRe    = regexp.MustCompile(`"(?:photo_image|viewer_image|image)"\s*:\s*\{\s*"uri"\s*:\s*"(https?:\\?/\\?/scontent[^"]+)"`)
+	fbOGRe       = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']`)
+	fbOGImageRe  = regexp.MustCompile(`(?i)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']*)["']`)
 )
 
 // FacebookResolver resolves Facebook videos/reels via early-abort SSR HTML scanning.
@@ -38,6 +40,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	stop := extractors.MakeScriptStop(
 		[]byte("browser_native_hd_url"),
 		[]byte("browser_native_sd_url"),
+		[]byte("photo_image"),
 	)
 	resp, err := rctx.Client.StreamUntil(ctx, rawURL, headers, 6*1024*1024, stop)
 	if err != nil {
@@ -45,19 +48,74 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 	}
 
 	page := string(resp.Body)
+	caption := ""
+	if m := fbOGRe.FindStringSubmatch(page); len(m) == 2 {
+		caption = extractors.CleanCaption(m[1])
+	}
+	referer := map[string]string{"Referer": "https://www.facebook.com/"}
+
+	// 1. Video (HD preferred over SD)
 	var chosen string
 	if m := fbHDRe.FindStringSubmatch(page); len(m) == 2 {
 		chosen = unescapeJSONURL(m[1])
 	} else if m := fbSDRe.FindStringSubmatch(page); len(m) == 2 {
 		chosen = unescapeJSONURL(m[1])
 	}
-	if !strings.HasPrefix(chosen, "http") {
-		return nil, media.ErrNoMedia
+	if strings.HasPrefix(chosen, "http") {
+		return &media.MediaResult{
+			Platform:  media.PlatformFacebook,
+			SourceURL: rawURL,
+			Resolver:  "facebook-ssr",
+			Caption:   caption,
+			Items: []media.MediaItem{{
+				Kind:     media.KindVideo,
+				URL:      chosen,
+				Filename: "facebook_video.mp4",
+				Headers:  referer,
+			}},
+		}, nil
 	}
 
-	caption := ""
-	if m := fbOGRe.FindStringSubmatch(page); len(m) == 2 {
-		caption = extractors.CleanCaption(m[1])
+	// 2. Photos from embedded JSON
+	seen := make(map[string]struct{})
+	var items []media.MediaItem
+	for _, mm := range fbPhotoRe.FindAllStringSubmatch(page, -1) {
+		u := unescapeJSONURL(mm[1])
+		if !strings.HasPrefix(u, "http") {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		items = append(items, media.MediaItem{
+			Kind:     media.KindImage,
+			URL:      u,
+			Filename: "facebook_photo.jpg",
+			Headers:  referer,
+		})
+		if len(items) >= 10 {
+			break
+		}
+	}
+
+	// 3. OpenGraph image fallback
+	if len(items) == 0 {
+		if m := fbOGImageRe.FindStringSubmatch(page); len(m) == 2 {
+			u := html.UnescapeString(m[1])
+			if strings.HasPrefix(u, "http") {
+				items = append(items, media.MediaItem{
+					Kind:     media.KindImage,
+					URL:      u,
+					Filename: "facebook_photo.jpg",
+					Headers:  referer,
+				})
+			}
+		}
+	}
+
+	if len(items) == 0 {
+		return nil, media.ErrNoMedia
 	}
 
 	return &media.MediaResult{
@@ -65,12 +123,7 @@ func (FacebookResolver) Resolve(ctx context.Context, rctx *registry.ResolveConte
 		SourceURL: rawURL,
 		Resolver:  "facebook-ssr",
 		Caption:   caption,
-		Items: []media.MediaItem{{
-			Kind:     media.KindVideo,
-			URL:      chosen,
-			Filename: "facebook_video.mp4",
-			Headers:  map[string]string{"Referer": "https://www.facebook.com/"},
-		}},
+		Items:     items,
 	}, nil
 }
 

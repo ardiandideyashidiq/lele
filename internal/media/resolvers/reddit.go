@@ -38,8 +38,8 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 	u := redditMirrorRe.ReplaceAllString(rawURL, "${1}www.reddit.com/")
 	m := redditCommentsRe.FindStringSubmatch(u)
 	if len(m) < 2 {
-		// Expand /s/ share links or redd.it shortlinks by following redirects.
-		if expResp, expErr := rctx.Client.Get(ctx, u, map[string]string{"User-Agent": redditUA}); expErr == nil {
+		// Expand /s/ share links or redd.it shortlinks using Firefox TLS SSR client.
+		if expResp, expErr := rctx.Client.GetSSR(ctx, u, nil); expErr == nil {
 			if expResp.URL != "" {
 				m = redditCommentsRe.FindStringSubmatch(expResp.URL)
 			}
@@ -47,6 +47,9 @@ func (RedditResolver) Resolve(ctx context.Context, rctx *registry.ResolveContext
 				if loc := expResp.Headers.Get("Location"); loc != "" {
 					m = redditCommentsRe.FindStringSubmatch(loc)
 				}
+			}
+			if len(m) < 2 {
+				m = redditCommentsRe.FindStringSubmatch(string(expResp.Body))
 			}
 		}
 	}
