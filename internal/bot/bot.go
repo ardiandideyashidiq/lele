@@ -16,8 +16,8 @@ import (
 	tgbot "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/engine"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/engine"
 )
 
 // Runner runs the Telegram bot with bounded concurrency and streaming temp uploads.
@@ -62,7 +62,7 @@ func Run(ctx context.Context, cfg Config, eng *engine.Engine) error {
 	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/denygroup", tgbot.MatchTypePrefix, r.handleDenyGroup)
 	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/groups", tgbot.MatchTypePrefix, r.handleListGroups)
 
-	slog.Info("sosmed-bot started", "max_concurrency", cfg.MaxConcurrency)
+	slog.Info("lele started", "max_concurrency", cfg.MaxConcurrency)
 	b.Start(ctx)
 	return nil
 }
@@ -152,7 +152,7 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 		return
 	}
 
-	tmpDir, err := os.MkdirTemp("", "sosmed-*")
+	tmpDir, err := os.MkdirTemp("", "lele-*")
 	if err != nil {
 		slog.Error("mkdirtemp failed", "err", err)
 		return
@@ -341,7 +341,7 @@ func SendURL(ctx context.Context, cfg Config, eng *engine.Engine, chatID int64, 
 		return fmt.Errorf("resolve (%s): %w", tResolve.Round(time.Millisecond), err)
 	}
 
-	tmpDir, err := os.MkdirTemp("", "sosmed-test-*")
+	tmpDir, err := os.MkdirTemp("", "lele-test-*")
 	if err != nil {
 		return err
 	}

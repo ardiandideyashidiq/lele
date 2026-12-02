@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media"
 )
 
 func TestStreamUntilEarlyAbort(t *testing.T) {

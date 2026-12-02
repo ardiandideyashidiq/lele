@@ -8,9 +8,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/extractors"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/registry"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/extractors"
+	"github.com/ardiandideyashidiq/lele/internal/media/registry"
 )
 
 var (
@@ -21,7 +21,7 @@ var (
 )
 
 const (
-	redditUA   = "go:sosmed:0.1 (by /u/anonymous)"
+	redditUA   = "go:lele:0.1 (by /u/anonymous)"
 	vxRedditUA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
 )
 

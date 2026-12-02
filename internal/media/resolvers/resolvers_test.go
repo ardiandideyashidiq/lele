@@ -7,10 +7,10 @@ import (
 
 	"github.com/kkdai/youtube/v2"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/auth"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/registry"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/transport"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/auth"
+	"github.com/ardiandideyashidiq/lele/internal/media/registry"
+	"github.com/ardiandideyashidiq/lele/internal/media/transport"
 )
 
 type fakeClient struct {

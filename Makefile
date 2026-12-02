@@ -7,7 +7,7 @@ vet:
 	go vet ./...
 
 build:
-	go build -trimpath -ldflags="-s -w" -o dist/sosmed ./cmd/sosmed
+	go build -trimpath -ldflags="-s -w" -o dist/lele ./cmd/lele
 
 build-vps:
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/sosmed-linux-amd64 ./cmd/sosmed
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/lele-linux-amd64 ./cmd/lele

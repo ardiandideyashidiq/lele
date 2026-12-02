@@ -30,8 +30,8 @@ jobs:
       - name: Build static Linux amd64 binary
         run: |
           mkdir -p dist
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/sosmed-linux-amd64 ./cmd/sosmed
-          sha256sum dist/sosmed-linux-amd64 > dist/checksums.txt
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/lele-linux-amd64 ./cmd/lele
+          sha256sum dist/lele-linux-amd64 > dist/checksums.txt
           ls -lh dist/
 
       - name: Publish GitHub Release
@@ -39,7 +39,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/sosmed-linux-amd64
+            dist/lele-linux-amd64
             dist/checksums.txt
           generate_release_notes: true
         env:

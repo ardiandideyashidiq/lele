@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media"
 )
 
 func BenchmarkDownloadToFile(b *testing.B) {

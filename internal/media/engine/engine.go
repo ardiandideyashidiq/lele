@@ -6,13 +6,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/auth"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/cache"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/registry"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/resolvers"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/transport"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/vault"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/auth"
+	"github.com/ardiandideyashidiq/lele/internal/media/cache"
+	"github.com/ardiandideyashidiq/lele/internal/media/registry"
+	"github.com/ardiandideyashidiq/lele/internal/media/resolvers"
+	"github.com/ardiandideyashidiq/lele/internal/media/transport"
+	"github.com/ardiandideyashidiq/lele/internal/media/vault"
 )
 
 // Engine coordinates transport, cookies, cache, and platform resolvers.
@@ -30,7 +30,7 @@ func New(cfg media.Settings) (*Engine, error) {
 	if err := store.LoadDir(cfg.CookieDir); err != nil {
 		return nil, fmt.Errorf("load cookie dir: %w", err)
 	}
-	if pw := os.Getenv("SOSMED_VAULT_PASSWORD"); pw != "" && cfg.CookieVault != "" {
+	if pw := os.Getenv("LELE_VAULT_PASSWORD"); pw != "" && cfg.CookieVault != "" {
 		if _, err := os.Stat(cfg.CookieVault); err == nil {
 			files, err := vault.UnlockToMemory(cfg.CookieVault, pw)
 			if err != nil {

@@ -10,9 +10,9 @@ import (
 
 	"github.com/kkdai/youtube/v2"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/extractors"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/registry"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/extractors"
+	"github.com/ardiandideyashidiq/lele/internal/media/registry"
 )
 
 var (

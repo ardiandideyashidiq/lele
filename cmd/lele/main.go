@@ -10,11 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/bot"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/env"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/engine"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/vault"
+	"github.com/ardiandideyashidiq/lele/internal/bot"
+	"github.com/ardiandideyashidiq/lele/internal/env"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/engine"
+	"github.com/ardiandideyashidiq/lele/internal/media/vault"
 )
 
 func main() {
@@ -29,7 +29,7 @@ func main() {
 	)
 
 	rootCmd := &cobra.Command{
-		Use:          "sosmed [url]",
+		Use:          "lele [url]",
 		Short:        "Fast, lightweight social media downloader & Telegram bot",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
@@ -40,9 +40,9 @@ func main() {
 			}
 
 			if lockCookies {
-				pw := os.Getenv("SOSMED_VAULT_PASSWORD")
+				pw := os.Getenv("LELE_VAULT_PASSWORD")
 				if pw == "" {
-					return fmt.Errorf("set SOSMED_VAULT_PASSWORD to lock cookies")
+					return fmt.Errorf("set LELE_VAULT_PASSWORD to lock cookies")
 				}
 				n, err := vault.Lock(cfg.CookieDir, cfg.CookieVault, pw)
 				if err != nil {
@@ -52,9 +52,9 @@ func main() {
 				return nil
 			}
 			if unlockCookies {
-				pw := os.Getenv("SOSMED_VAULT_PASSWORD")
+				pw := os.Getenv("LELE_VAULT_PASSWORD")
 				if pw == "" {
-					return fmt.Errorf("set SOSMED_VAULT_PASSWORD to unlock cookies")
+					return fmt.Errorf("set LELE_VAULT_PASSWORD to unlock cookies")
 				}
 				n, err := vault.Unlock(cfg.CookieVault, cfg.CookieDir, pw)
 				if err != nil {
@@ -140,7 +140,7 @@ func main() {
 	var testChatID int64
 	testSendCmd := &cobra.Command{
 		Use:   "test-send <url>",
-		Short: "Resolve, download, and upload a URL to Telegram (defaults to first SOSMED_ADMIN_IDS)",
+		Short: "Resolve, download, and upload a URL to Telegram (defaults to first LELE_ADMIN_IDS)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			botCfg, err := bot.ConfigFromEnv()
@@ -155,7 +155,7 @@ func main() {
 				}
 			}
 			if chatID == 0 {
-				return fmt.Errorf("specify --chat <id> or set SOSMED_ADMIN_IDS")
+				return fmt.Errorf("specify --chat <id> or set LELE_ADMIN_IDS")
 			}
 
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

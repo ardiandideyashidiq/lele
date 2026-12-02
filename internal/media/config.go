@@ -35,23 +35,23 @@ type Settings struct {
 // matching the original Python implementation.
 func SettingsFromEnv() Settings {
 	return Settings{
-		CookieDir:       envPath("SOSMED_COOKIE_DIR", "cookies"),
-		CookieVault:     envPath("SOSMED_COOKIE_VAULT", "cookies.enc"),
-		OutDir:          envPath("SOSMED_OUT_DIR", "out"),
-		LogDir:          envPath("SOSMED_LOG_DIR", "logs"),
-		CacheDir:        envPath("SOSMED_CACHE_DIR", defaultCacheDir()),
-		CacheEnabled:    envBool("SOSMED_CACHE", true),
-		CacheTTL:        time.Duration(envInt("SOSMED_CACHE_TTL", 3600)) * time.Second,
-		LinkCacheTTL:    time.Duration(envInt("SOSMED_LINK_CACHE_TTL", 900)) * time.Second,
-		Impersonate:     envString("SOSMED_IMPERSONATE", "firefox"),
-		Timeout:         time.Duration(envInt("SOSMED_TIMEOUT", 40)) * time.Second,
-		ConnectTimeout:  time.Duration(envFloat("SOSMED_CONNECT_TIMEOUT", 2.0) * float64(time.Second)),
-		ResolveTimeout:  time.Duration(envFloat("SOSMED_RESOLVE_TIMEOUT", 5.0) * float64(time.Second)),
-		MaxBytes:        envInt64("SOSMED_MAX_BYTES", defaultMaxBytes),
-		AllowThirdParty: envBool("SOSMED_ALLOW_THIRD_PARTY", false),
-		Verbose:         envBool("SOSMED_VERBOSE", true),
+		CookieDir:       envPath("LELE_COOKIE_DIR", "cookies"),
+		CookieVault:     envPath("LELE_COOKIE_VAULT", "cookies.enc"),
+		OutDir:          envPath("LELE_OUT_DIR", "out"),
+		LogDir:          envPath("LELE_LOG_DIR", "logs"),
+		CacheDir:        envPath("LELE_CACHE_DIR", defaultCacheDir()),
+		CacheEnabled:    envBool("LELE_CACHE", true),
+		CacheTTL:        time.Duration(envInt("LELE_CACHE_TTL", 3600)) * time.Second,
+		LinkCacheTTL:    time.Duration(envInt("LELE_LINK_CACHE_TTL", 900)) * time.Second,
+		Impersonate:     envString("LELE_IMPERSONATE", "firefox"),
+		Timeout:         time.Duration(envInt("LELE_TIMEOUT", 40)) * time.Second,
+		ConnectTimeout:  time.Duration(envFloat("LELE_CONNECT_TIMEOUT", 2.0) * float64(time.Second)),
+		ResolveTimeout:  time.Duration(envFloat("LELE_RESOLVE_TIMEOUT", 5.0) * float64(time.Second)),
+		MaxBytes:        envInt64("LELE_MAX_BYTES", defaultMaxBytes),
+		AllowThirdParty: envBool("LELE_ALLOW_THIRD_PARTY", false),
+		Verbose:         envBool("LELE_VERBOSE", true),
 		Proxy:           defaultProxy(),
-		MaxConcurrency:  envInt("SOSMED_MAX_CONCURRENCY", 3),
+		MaxConcurrency:  envInt("LELE_MAX_CONCURRENCY", 3),
 	}
 }
 
@@ -74,12 +74,12 @@ func envPath(key, fallback string) string {
 
 func defaultCacheDir() string {
 	if base := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); base != "" {
-		return filepath.Join(base, "sosmed")
+		return filepath.Join(base, "lele")
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".cache", "sosmed")
+		return filepath.Join(home, ".cache", "lele")
 	}
-	return filepath.Join(os.TempDir(), "sosmed-cache")
+	return filepath.Join(os.TempDir(), "lele-cache")
 }
 
 func envBool(key string, fallback bool) bool {
@@ -131,7 +131,7 @@ func envFloat(key string, fallback float64) float64 {
 }
 
 func defaultProxy() string {
-	if explicit := strings.TrimSpace(os.Getenv("SOSMED_PROXY")); explicit != "" {
+	if explicit := strings.TrimSpace(os.Getenv("LELE_PROXY")); explicit != "" {
 		return explicit
 	}
 	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {

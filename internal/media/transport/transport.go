@@ -17,8 +17,8 @@ import (
 
 	"github.com/imroc/req/v3"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/wsproxy"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/wsproxy"
 )
 
 // Response is a minimal HTTP response returned by Client methods.

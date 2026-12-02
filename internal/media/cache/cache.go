@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media"
 )
 
 type entry struct {

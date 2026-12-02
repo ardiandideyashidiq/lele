@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media"
 )
 
 const maxTelegramCaption = 1024

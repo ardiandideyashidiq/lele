@@ -24,17 +24,17 @@ type Config struct {
 
 // AllowedChatsPath returns the persistent JSON path for allowed group IDs.
 func (c Config) AllowedChatsPath() string {
-	return filepath.Join(c.ConfigHome, "sosmed", "allowed_chats.json")
+	return filepath.Join(c.ConfigHome, "lele", "allowed_chats.json")
 }
 
 // ConfigFromEnv reads bot configuration from environment variables.
 func ConfigFromEnv() (Config, error) {
 	token := strings.TrimSpace(os.Getenv("BOT_TOKEN"))
 	if token == "" {
-		token = strings.TrimSpace(os.Getenv("SOSMED_BOT_TOKEN"))
+		token = strings.TrimSpace(os.Getenv("LELE_BOT_TOKEN"))
 	}
 	if token == "" {
-		return Config{}, fmt.Errorf("set BOT_TOKEN (or SOSMED_BOT_TOKEN) before starting the bot")
+		return Config{}, fmt.Errorf("set BOT_TOKEN (or LELE_BOT_TOKEN) before starting the bot")
 	}
 
 	cfgHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
@@ -47,28 +47,28 @@ func ConfigFromEnv() (Config, error) {
 	}
 
 	maxUpload := twoGiB
-	if raw := strings.TrimSpace(os.Getenv("SOSMED_MAX_UPLOAD_BYTES")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("LELE_MAX_UPLOAD_BYTES")); raw != "" {
 		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
 			maxUpload = v
 		}
 	}
 
 	maxConc := 3
-	if raw := strings.TrimSpace(os.Getenv("SOSMED_MAX_CONCURRENCY")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("LELE_MAX_CONCURRENCY")); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
 			maxConc = v
 		}
 	}
 
-	apiURL := strings.TrimSpace(os.Getenv("SOSMED_BOT_API_URL"))
+	apiURL := strings.TrimSpace(os.Getenv("LELE_BOT_API_URL"))
 	if apiURL == "" {
 		apiURL = strings.TrimSpace(os.Getenv("TELEGRAM_API_URL"))
 	}
 
 	return Config{
 		Token:              token,
-		AdminIDs:           parseIDSet(os.Getenv("SOSMED_ADMIN_IDS")),
-		EnvAllowedChatIDs:  parseIDSet(os.Getenv("SOSMED_ALLOWED_CHAT_IDS")),
+		AdminIDs:           parseIDSet(os.Getenv("LELE_ADMIN_IDS")),
+		EnvAllowedChatIDs:  parseIDSet(os.Getenv("LELE_ALLOWED_CHAT_IDS")),
 		ConfigHome:         cfgHome,
 		MaxUploadBytes:     maxUpload,
 		MaxLinksPerMessage: 10,

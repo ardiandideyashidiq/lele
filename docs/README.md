@@ -1,6 +1,6 @@
-# ikan-kod Documentation
+# lele Documentation
 
-**ikan-kod** (`sosmed` Go rewrite) is a single-binary, 100% pure-Go social media downloader CLI and Telegram bot built for low-resource Linux servers (e.g., 1 vCPU / 2 GB RAM VPS).
+**lele** (`lele` Go rewrite) is a single-binary, 100% pure-Go social media downloader CLI and Telegram bot built for low-resource Linux servers (e.g., 1 vCPU / 2 GB RAM VPS).
 
 ## Documentation Index
 
@@ -31,11 +31,11 @@ make test
 make build-vps
 
 # Resolve a URL without downloading
-./dist/sosmed-linux-amd64 --resolve-only "https://x.com/SpaceX/status/1845442658397049011"
+./dist/lele-linux-amd64 --resolve-only "https://x.com/SpaceX/status/1845442658397049011"
 
 # Download a URL to ./out
-./dist/sosmed-linux-amd64 "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+./dist/lele-linux-amd64 "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
 # Run the Telegram bot
-BOT_TOKEN=123:abc ./dist/sosmed-linux-amd64 bot
+BOT_TOKEN=123:abc ./dist/lele-linux-amd64 bot
 ```

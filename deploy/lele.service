@@ -1,14 +1,14 @@
 [Unit]
-Description=sosmed Telegram Media Downloader Bot (Go)
+Description=lele Telegram Media Downloader Bot (Go)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/sosmed
-EnvironmentFile=/opt/sosmed/.env
+WorkingDirectory=/opt/lele
+EnvironmentFile=/opt/lele/.env
 Environment=GOMEMLIMIT=512MiB
-ExecStart=/opt/sosmed/sosmed bot
+ExecStart=/opt/lele/lele bot
 Restart=always
 RestartSec=5
 MemoryMax=768M

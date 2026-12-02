@@ -24,7 +24,7 @@ import (
 )
 
 var (
-	magicHeader   = []byte("SOSMED1\x00")
+	magicHeader   = []byte("LELE1\x00")
 	ErrBadFormat  = errors.New("invalid cookie vault format")
 	ErrBadPass    = errors.New("wrong password or corrupted vault")
 	ErrNoCookies  = errors.New("no cookie files found")
@@ -157,7 +157,7 @@ func decryptPayload(vaultPath, password string) ([]byte, error) {
 	return fernetDecrypt(token, signingKey, encKey)
 }
 
-// Lock packs cookieDir files into an encrypted vault file wire-compatible with Python sosmed.
+// Lock packs cookieDir files into an encrypted vault file wire-compatible with Python lele.
 func Lock(cookieDir, vaultPath, password string) (int, error) {
 	entries, err := os.ReadDir(cookieDir)
 	if err != nil {

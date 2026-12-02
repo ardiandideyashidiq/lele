@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media"
 )
 
 func TestStorageAllowDenyPersistence(t *testing.T) {

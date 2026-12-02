@@ -1,4 +1,4 @@
-module github.com/ardiandideyashidiq/ikan-kod
+module github.com/ardiandideyashidiq/lele
 
 go 1.27.4
 

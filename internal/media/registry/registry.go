@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/auth"
-	"github.com/ardiandideyashidiq/ikan-kod/internal/media/transport"
+	"github.com/ardiandideyashidiq/lele/internal/media"
+	"github.com/ardiandideyashidiq/lele/internal/media/auth"
+	"github.com/ardiandideyashidiq/lele/internal/media/transport"
 )
 
 // ResolveContext bundles dependencies passed to every platform resolver.
