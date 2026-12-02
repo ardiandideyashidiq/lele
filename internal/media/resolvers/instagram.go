@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 
@@ -117,7 +118,49 @@ func (InstagramResolver) Resolve(ctx context.Context, rctx *registry.ResolveCont
 		}
 	}
 
+	// 4. OpenGraph fallback (direct page, then kkinstagram.com for datacenter IPs)
+	if fb := parseInstagramOG(resp.Body, rawURL, "instagram-og"); fb != nil {
+		return fb, nil
+	}
+	kkURL := strings.Replace(targetURL, "www.instagram.com", "kkinstagram.com", 1)
+	if kkResp, kkErr := rctx.Client.Get(ctx, kkURL, map[string]string{
+		"User-Agent": vxRedditUA,
+		"Accept":     "text/html",
+	}); kkErr == nil && kkResp.StatusCode == 200 {
+		if fb := parseInstagramOG(kkResp.Body, rawURL, "kkinstagram-og"); fb != nil {
+			return fb, nil
+		}
+	}
+
 	return nil, media.ErrNoMedia
+}
+
+func parseInstagramOG(body []byte, rawURL, via string) *media.MediaResult {
+	og := make(map[string]string)
+	for _, mm := range ogMetaRe.FindAllStringSubmatch(string(body), -1) {
+		og[strings.ToLower(mm[1])] = html.UnescapeString(mm[2])
+	}
+	referer := map[string]string{"Referer": "https://www.instagram.com/"}
+	var items []media.MediaItem
+	if v := og["og:video"]; strings.HasPrefix(v, "http") {
+		items = append(items, media.MediaItem{
+			Kind: media.KindVideo, URL: v, Filename: "instagram_reel.mp4", Headers: referer,
+		})
+	} else if img := og["og:image"]; strings.HasPrefix(img, "http") {
+		items = append(items, media.MediaItem{
+			Kind: media.KindImage, URL: img, Filename: "instagram_photo.jpg", Headers: referer,
+		})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return &media.MediaResult{
+		Platform:  media.PlatformInstagram,
+		SourceURL: rawURL,
+		Resolver:  via,
+		Caption:   extractors.CleanCaption(og["og:description"]),
+		Items:     items,
+	}
 }
 
 func scanJSONScripts(page []byte, needles [][]byte) []map[string]any {
