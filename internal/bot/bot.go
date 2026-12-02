@@ -1,9 +1,11 @@
 package bot
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,8 +37,17 @@ func Run(ctx context.Context, cfg Config, eng *engine.Engine) error {
 		sem:     make(chan struct{}, cfg.MaxConcurrency),
 	}
 
+	tgHTTP := &http.Client{
+		Transport: &http.Transport{
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			WriteBufferSize:     128 * 1024,
+			ReadBufferSize:      128 * 1024,
+		},
+	}
 	opts := []tgbot.Option{
 		tgbot.WithDefaultHandler(r.handleMessage),
+		tgbot.WithHTTPClient(0, tgHTTP),
 	}
 	if cfg.APIURL != "" {
 		opts = append(opts, tgbot.WithServerURL(cfg.APIURL))
@@ -212,7 +223,7 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 
 	upload := &models.InputFileUpload{
 		Filename: filepath.Base(item.LocalPath),
-		Data:     f,
+		Data:     bufio.NewReaderSize(f, 256*1024),
 	}
 	replyParams := &models.ReplyParameters{MessageID: msg.ID}
 
@@ -264,14 +275,14 @@ func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Messag
 			group = append(group, &models.InputMediaPhoto{
 				Media:           attach,
 				Caption:         itemCaption,
-				MediaAttachment: f,
+				MediaAttachment: bufio.NewReaderSize(f, 256*1024),
 			})
 		} else {
 			group = append(group, &models.InputMediaVideo{
 				Media:             attach,
 				Caption:           itemCaption,
 				SupportsStreaming: true,
-				MediaAttachment:   f,
+				MediaAttachment:   bufio.NewReaderSize(f, 256*1024),
 			})
 		}
 	}

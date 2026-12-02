@@ -1,14 +1,18 @@
 package transport
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/imroc/req/v3"
@@ -39,14 +43,19 @@ type Client interface {
 	Close() error
 }
 
-// copyBufPool reuses 32 KiB I/O buffers across StreamUntil and DownloadToFile.
-// Pooling eliminates ~32 KiB heap allocation per download (measured ~77% of B/op).
+// copyBufPool reuses 128 KiB I/O buffers across StreamUntil and DownloadToFile.
+// Pooling eliminates heap allocations per download and cuts read/write syscalls by 4x vs 32 KiB.
 var copyBufPool = sync.Pool{
 	New: func() any {
-		b := make([]byte, 32*1024)
+		b := make([]byte, 128*1024)
 		return &b
 	},
 }
+
+const (
+	parallelMinBytes = 4 * 1024 * 1024 // use 4-way HTTP Range chunks for files >= 4 MiB
+	parallelChunks   = 4
+)
 
 // DualClient wraps two imroc/req/v3 clients:
 // - api: standard HTTP/2 pooled client for JSON APIs and CDN downloads
@@ -59,18 +68,31 @@ type DualClient struct {
 
 // NewDualClient creates a DualClient configured from media.Settings.
 func NewDualClient(cfg media.Settings) *DualClient {
+	connectTimeout := cfg.ConnectTimeout
+	if connectTimeout <= 0 {
+		connectTimeout = 2 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
+
 	api := req.C().
 		SetTimeout(cfg.Timeout).
 		DisableAutoReadResponse()
+	api.Transport.DialContext = dialer.DialContext
+	api.Transport.TLSHandshakeTimeout = connectTimeout
 	api.Transport.MaxIdleConns = 64
 	api.Transport.MaxIdleConnsPerHost = 16
+	api.Transport.ReadBufferSize = 128 * 1024
+	api.Transport.WriteBufferSize = 128 * 1024
 
 	ssr := req.C().
 		SetTimeout(cfg.Timeout).
 		ImpersonateFirefox().
 		DisableAutoReadResponse()
+	ssr.Transport.DialContext = dialer.DialContext
+	ssr.Transport.TLSHandshakeTimeout = connectTimeout
 	ssr.Transport.MaxIdleConns = 32
 	ssr.Transport.MaxIdleConnsPerHost = 8
+	ssr.Transport.ReadBufferSize = 128 * 1024
 
 	var bridge *wsproxy.Bridge
 	proxyURL := cfg.Proxy
@@ -147,6 +169,7 @@ func (d *DualClient) StreamUntil(ctx context.Context, rawURL string, headers map
 		maxBytes = 4 * 1024 * 1024
 	}
 	var buf bytes.Buffer
+	buf.Grow(128 * 1024)
 	bp := copyBufPool.Get().(*[]byte)
 	defer copyBufPool.Put(bp)
 	chunk := *bp
@@ -201,6 +224,7 @@ func (d *DualClient) DownloadToFile(ctx context.Context, rawURL string, headers 
 	bp := copyBufPool.Get().(*[]byte)
 	defer copyBufPool.Put(bp)
 	buf := *bp
+	bw := bufio.NewWriterSize(f, 256*1024)
 	var written int64
 	var totalSize int64 = -1
 	lastTick := time.Now()
@@ -221,6 +245,30 @@ func (d *DualClient) DownloadToFile(ctx context.Context, rawURL string, headers 
 			continue
 		}
 
+		// Fast path: if file >= 4 MiB and server supports HTTP Range, download 4 chunks in parallel.
+		if attempt == 0 && written == 0 && resp.StatusCode == http.StatusOK &&
+			resp.ContentLength >= parallelMinBytes &&
+			strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes") &&
+			(maxBytes <= 0 || resp.ContentLength <= maxBytes) {
+			total := resp.ContentLength
+			resp.Body.Close()
+			if err := d.downloadParallel(ctx, rawURL, headers, f, total, onProgress); err == nil {
+				if err := f.Close(); err != nil {
+					return total, err
+				}
+				if err := os.Rename(tmpPath, dstPath); err != nil {
+					return total, err
+				}
+				cleanup = false
+				return total, nil
+			}
+			// Fallback to sequential download if parallel chunks fail.
+			_ = f.Truncate(0)
+			_, _ = f.Seek(0, io.SeekStart)
+			bw.Reset(f)
+			continue
+		}
+
 		if resp.StatusCode == http.StatusOK && written > 0 {
 			// Server ignored Range header; restart from beginning.
 			if _, sErr := f.Seek(0, io.SeekStart); sErr != nil {
@@ -231,6 +279,7 @@ func (d *DualClient) DownloadToFile(ctx context.Context, rawURL string, headers 
 				resp.Body.Close()
 				return written, tErr
 			}
+			bw.Reset(f)
 			written = 0
 		} else if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 			resp.Body.Close()
@@ -254,7 +303,7 @@ func (d *DualClient) DownloadToFile(ctx context.Context, rawURL string, headers 
 					resp.Body.Close()
 					return written, media.ErrFileTooLarge
 				}
-				if _, wErr := f.Write(buf[:n]); wErr != nil {
+				if _, wErr := bw.Write(buf[:n]); wErr != nil {
 					resp.Body.Close()
 					return written, wErr
 				}
@@ -278,6 +327,9 @@ func (d *DualClient) DownloadToFile(ctx context.Context, rawURL string, headers 
 		}
 	}
 
+	if err := bw.Flush(); err != nil {
+		return written, err
+	}
 	if onProgress != nil {
 		onProgress(written, totalSize)
 	}
@@ -289,6 +341,77 @@ func (d *DualClient) DownloadToFile(ctx context.Context, rawURL string, headers 
 	}
 	cleanup = false
 	return written, nil
+}
+
+func (d *DualClient) downloadParallel(ctx context.Context, rawURL string, headers map[string]string, f *os.File, total int64, onProgress ProgressFunc) error {
+	if err := f.Truncate(total); err != nil {
+		return err
+	}
+	chunkSize := (total + parallelChunks - 1) / parallelChunks
+	var downloaded atomic.Int64
+	var firstErr error
+	var errOnce sync.Once
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	for i := 0; i < parallelChunks; i++ {
+		start := int64(i) * chunkSize
+		if start >= total {
+			break
+		}
+		end := start + chunkSize - 1
+		if end >= total {
+			end = total - 1
+		}
+		wg.Add(1)
+		go func(start, end int64) {
+			defer wg.Done()
+			bp := copyBufPool.Get().(*[]byte)
+			defer copyBufPool.Put(bp)
+			buf := *bp
+
+			r := d.api.R().SetContext(pctx)
+			for k, v := range headers {
+				r.SetHeader(k, v)
+			}
+			r.SetHeader("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+			resp, err := r.Get(rawURL)
+			if err != nil {
+				errOnce.Do(func() { firstErr = err; cancel() })
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusPartialContent {
+				errOnce.Do(func() { firstErr = fmt.Errorf("expected 206, got %d", resp.StatusCode); cancel() })
+				return
+			}
+
+			offset := start
+			for {
+				n, rErr := resp.Body.Read(buf)
+				if n > 0 {
+					if _, wErr := f.WriteAt(buf[:n], offset); wErr != nil {
+						errOnce.Do(func() { firstErr = wErr; cancel() })
+						return
+					}
+					offset += int64(n)
+					cur := downloaded.Add(int64(n))
+					if onProgress != nil {
+						onProgress(cur, total)
+					}
+				}
+				if rErr != nil {
+					if rErr != io.EOF {
+						errOnce.Do(func() { firstErr = rErr; cancel() })
+					}
+					return
+				}
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	return firstErr
 }
 
 // Close closes idle connections on both pooled clients and stops any WS proxy bridge.
