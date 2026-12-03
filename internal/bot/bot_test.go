@@ -75,3 +75,30 @@ func TestFormatCaptionHTMLAndProgress(t *testing.T) {
 		t.Fatalf("unexpected upload progress bar: %s", upBar)
 	}
 }
+
+func TestParseBangCommand(t *testing.T) {
+	tests := []struct {
+		in       string
+		wantBody string
+		wantHelp bool
+		wantOK   bool
+	}{
+		{"https://x.com/u/status/1", "", false, false},
+		{"hello world", "", false, false},
+		{"/help", "", false, false},
+		{"!", "", true, true},
+		{"  !  ", "", true, true},
+		{"!help", "", true, true},
+		{"!HELP", "", true, true},
+		{"! help", "", true, true},
+		{"!https://x.com/u/status/1", "https://x.com/u/status/1", false, true},
+		{"! https://x.com/u/status/1", "https://x.com/u/status/1", false, true},
+	}
+	for _, tc := range tests {
+		body, isHelp, ok := parseBangCommand(tc.in)
+		if body != tc.wantBody || isHelp != tc.wantHelp || ok != tc.wantOK {
+			t.Errorf("parseBangCommand(%q) = (%q, %v, %v), want (%q, %v, %v)",
+				tc.in, body, isHelp, ok, tc.wantBody, tc.wantHelp, tc.wantOK)
+		}
+	}
+}

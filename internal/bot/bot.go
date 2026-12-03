@@ -62,9 +62,9 @@ func Run(ctx context.Context, cfg Config, eng *engine.Engine) error {
 		return err
 	}
 
-	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/allowgroup", tgbot.MatchTypePrefix, r.handleAllowGroup)
-	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/denygroup", tgbot.MatchTypePrefix, r.handleDenyGroup)
-	b.RegisterHandler(tgbot.HandlerTypeMessageText, "/groups", tgbot.MatchTypePrefix, r.handleListGroups)
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "!allowgroup", tgbot.MatchTypePrefix, r.handleAllowGroup)
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "!denygroup", tgbot.MatchTypePrefix, r.handleDenyGroup)
+	b.RegisterHandler(tgbot.HandlerTypeMessageText, "!groups", tgbot.MatchTypePrefix, r.handleListGroups)
 
 	slog.Info("lele started", "max_concurrency", cfg.MaxConcurrency)
 	b.Start(ctx)
@@ -126,12 +126,48 @@ func (r *Runner) handleListGroups(ctx context.Context, b *tgbot.Bot, update *mod
 	r.reply(ctx, b, msg, "Allowed groups:\n"+strings.Join(parts, "\n"))
 }
 
+const helpMessageHTML = "<b>lele</b> — social media downloader\n\n" +
+	"<b>Usage:</b>\n" +
+	"• <code>! &lt;url&gt;</code> — download media from a link (up to 10 links per message)\n" +
+	"• <code>!</code> or <code>!help</code> — show this help message\n\n" +
+	"<b>Admin commands:</b>\n" +
+	"• <code>!allowgroup [chat_id]</code> — allow this group (or a specific chat ID)\n" +
+	"• <code>!denygroup [chat_id]</code> — remove a group from the allowlist\n" +
+	"• <code>!groups</code> — list allowed groups"
+
+// parseBangCommand checks whether text starts with the "!" prefix.
+// It returns (body, isHelp, ok), where ok is false if text does not start with "!".
+func parseBangCommand(text string) (body string, isHelp bool, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "!") {
+		return "", false, false
+	}
+	body = strings.TrimSpace(trimmed[1:])
+	if body == "" || strings.EqualFold(body, "help") || strings.HasPrefix(strings.ToLower(body), "help ") {
+		return "", true, true
+	}
+	return body, false, true
+}
+
 func (r *Runner) handleMessage(ctx context.Context, b *tgbot.Bot, update *models.Update) {
 	msg := update.Message
 	if msg == nil || msg.Text == "" || !r.isChatAuthorized(msg) {
 		return
 	}
-	urls := ExtractURLs(msg.Text, r.cfg.MaxLinksPerMessage)
+	body, isHelp, ok := parseBangCommand(msg.Text)
+	if !ok {
+		return
+	}
+	if isHelp {
+		_, _ = b.SendMessage(ctx, &tgbot.SendMessageParams{
+			ChatID:          msg.Chat.ID,
+			Text:            helpMessageHTML,
+			ParseMode:       models.ParseModeHTML,
+			ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
+		})
+		return
+	}
+	urls := ExtractURLs(body, r.cfg.MaxLinksPerMessage)
 	if len(urls) == 0 {
 		return
 	}
