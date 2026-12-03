@@ -42,6 +42,10 @@ The release workflow (`.github/workflows/release.yml`) runs on `v*` tags or manu
 dispatch (test, vet, static build, GitHub release). There is no PR/push CI, so run
 `make test && make vet` locally before committing.
 
+## Git workflow
+
+- Automatically commit each completed change after verifying with `make test && make vet` (no need to ask before committing).
+
 ## Layout / flow
 
 - `cmd/lele/main.go` — Cobra CLI: root URL command (`--resolve-only`, `--json`, `-o`),
@@ -98,8 +102,9 @@ Registry behavior: 3 consecutive resolver failures open a 300s circuit breaker.
 - Token: `BOT_TOKEN` or `LELE_BOT_TOKEN`.
 - Private chats are admin-only when `LELE_ADMIN_IDS` is set; with no admins configured,
   any private chat is allowed. Groups must be in `LELE_ALLOWED_CHAT_IDS` or in
-  `$XDG_CONFIG_HOME/lele/allowed_chats.json` (managed by `/allowgroup`, `/denygroup`,
-  `/groups`; admin only).
+  `$XDG_CONFIG_HOME/lele/allowed_chats.json` (managed by `!allowgroup`, `!denygroup`,
+  `!groups`; admin only).
+- All bot messages require a `!` prefix (`!` or `!help` shows help).
 - Per-message URL limit is 10; media groups send at most 10 files, first item carries
   the caption. Downloads go to an OS temp dir and are deleted after upload.
 - App logging uses `log/slog`; CLI user-facing output uses `fmt` in `cmd/lele`.
