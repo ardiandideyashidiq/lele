@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html"
 	"strings"
+	"unsafe"
 )
 
 // CleanCaption trims and unescapes HTML entities from a caption string.
@@ -81,7 +82,10 @@ func BalancedObject(page, marker string) map[string]any {
 		return nil
 	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(rest[:end]), &out); err != nil {
+	// Zero-copy string->[]byte conversion: json.Unmarshal only reads its input slice.
+	raw := rest[:end]
+	buf := unsafe.Slice(unsafe.StringData(raw), len(raw))
+	if err := json.Unmarshal(buf, &out); err != nil {
 		return nil
 	}
 	return out

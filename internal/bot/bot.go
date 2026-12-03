@@ -24,19 +24,21 @@ import (
 
 // Runner runs the Telegram bot with bounded concurrency and streaming temp uploads.
 type Runner struct {
-	cfg     Config
-	eng     *engine.Engine
-	storage *Storage
-	sem     chan struct{}
+	cfg       Config
+	eng       *engine.Engine
+	storage   *Storage
+	sem       chan struct{}
+	fileCache *fileIDCache
 }
 
 // Run starts the Telegram bot and blocks until ctx is cancelled.
 func Run(ctx context.Context, cfg Config, eng *engine.Engine) error {
 	r := &Runner{
-		cfg:     cfg,
-		eng:     eng,
-		storage: NewStorage(cfg.AllowedChatsPath(), cfg.EnvAllowedChatIDs),
-		sem:     make(chan struct{}, cfg.MaxConcurrency),
+		cfg:       cfg,
+		eng:       eng,
+		storage:   NewStorage(cfg.AllowedChatsPath(), cfg.EnvAllowedChatIDs),
+		sem:       make(chan struct{}, cfg.MaxConcurrency),
+		fileCache: newFileIDCache(24 * time.Hour),
 	}
 
 	tgHTTP := &http.Client{
@@ -145,6 +147,13 @@ func (r *Runner) handleMessage(ctx context.Context, b *tgbot.Bot, update *models
 }
 
 func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Message, rawURL string) {
+	if cached, ok := r.fileCache.Get(rawURL); ok {
+		if r.sendCached(ctx, b, msg, cached) {
+			return
+		}
+		r.fileCache.Delete(rawURL)
+	}
+
 	statusMsg, _ := b.SendMessage(ctx, &tgbot.SendMessageParams{
 		ChatID:          msg.Chat.ID,
 		Text:            "🔍 <b>Resolving...</b>",
@@ -188,53 +197,82 @@ func (r *Runner) processURL(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 	}
 	defer os.RemoveAll(tmpDir)
 
-	makeProgressUpdater := func(phase string) func(done, total int64) {
+	// startProgress runs Telegram EditMessageText on a background ticker so
+	// download/upload I/O loops never block on Telegram API round-trips.
+	startProgress := func(phase string) (func(done, total int64), func()) {
+		if statusMsg == nil {
+			return func(int64, int64) {}, func() {}
+		}
 		started := time.Now()
-		var progMu sync.Mutex
-		lastEdit := time.Time{}
-		lastPct := -1
-		return func(done, total int64) {
-			if statusMsg == nil {
-				return
+		var curDone, curTotal atomic.Int64
+		stop := make(chan struct{})
+		doneCh := make(chan struct{})
+
+		go func() {
+			defer close(doneCh)
+			ticker := time.NewTicker(1200 * time.Millisecond)
+			defer ticker.Stop()
+			var lastSentDone int64 = -1
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					d := curDone.Load()
+					t := curTotal.Load()
+					if d == lastSentDone || (d == 0 && t == 0) {
+						continue
+					}
+					lastSentDone = d
+					_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
+						ChatID:    msg.Chat.ID,
+						MessageID: statusMsg.ID,
+						Text:      FormatProgressBar(phase, d, t, time.Since(started)),
+						ParseMode: models.ParseModeHTML,
+					})
+				}
 			}
-			pct := 0
+		}()
+
+		update := func(done, total int64) {
+			curDone.Store(done)
 			if total > 0 {
-				pct = int(done * 100 / total)
-			}
-			progMu.Lock()
-			now := time.Now()
-			shouldEdit := lastEdit.IsZero() ||
-				(total > 0 && pct-lastPct >= 10 && now.Sub(lastEdit) >= 1200*time.Millisecond) ||
-				now.Sub(lastEdit) >= 2*time.Second
-			if shouldEdit {
-				lastPct = pct
-				lastEdit = now
-			}
-			progMu.Unlock()
-			if shouldEdit {
-				_, _ = b.EditMessageText(ctx, &tgbot.EditMessageTextParams{
-					ChatID:    msg.Chat.ID,
-					MessageID: statusMsg.ID,
-					Text:      FormatProgressBar(phase, done, total, now.Sub(started)),
-					ParseMode: models.ParseModeHTML,
-				})
+				curTotal.Store(total)
 			}
 		}
+		var stopOnce sync.Once
+		finish := func() {
+			stopOnce.Do(func() {
+				close(stop)
+				<-doneCh
+			})
+		}
+		return update, finish
 	}
 
-	if err := r.eng.Download(ctx, res, tmpDir, makeProgressUpdater("Downloading")); err != nil {
-		slog.Warn("download failed", "url", rawURL, "err", err)
+	onDownload, stopDownloadProg := startProgress("Downloading")
+	dlErr := r.eng.Download(ctx, res, tmpDir, onDownload)
+	stopDownloadProg()
+	if dlErr != nil {
+		slog.Warn("download failed", "url", rawURL, "err", dlErr)
 		return
 	}
 
 	caption := FormatCaptionHTML(res)
-	onUpload := makeProgressUpdater("Uploading")
+	onUpload, stopUploadProg := startProgress("Uploading")
+	defer stopUploadProg()
 
 	if len(res.Items) == 1 {
-		r.sendSingle(ctx, b, msg, res.Items[0], caption, onUpload)
+		if ids := r.sendSingle(ctx, b, msg, res.Items[0], caption, onUpload); len(ids) > 0 {
+			r.fileCache.Set(rawURL, caption, ids)
+		}
 		return
 	}
-	r.sendGroup(ctx, b, msg, res.Items, caption, onUpload)
+	if ids := r.sendGroup(ctx, b, msg, res.Items, caption, onUpload); len(ids) > 0 {
+		r.fileCache.Set(rawURL, caption, ids)
+	}
 }
 
 type progressReader struct {
@@ -252,10 +290,85 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Message, item media.MediaItem, caption string, onUpload func(done, total int64)) {
+func extractFileID(m *models.Message, fallbackKind media.MediaKind) (cachedFileID, bool) {
+	if m == nil {
+		return cachedFileID{}, false
+	}
+	if m.Video != nil && m.Video.FileID != "" {
+		return cachedFileID{kind: media.KindVideo, fileID: m.Video.FileID}, true
+	}
+	if len(m.Photo) > 0 {
+		best := m.Photo[len(m.Photo)-1]
+		if best.FileID != "" {
+			return cachedFileID{kind: media.KindImage, fileID: best.FileID}, true
+		}
+	}
+	return cachedFileID{kind: fallbackKind}, false
+}
+
+func (r *Runner) sendCached(ctx context.Context, b *tgbot.Bot, msg *models.Message, cached cachedMedia) bool {
+	replyParams := &models.ReplyParameters{MessageID: msg.ID}
+	if len(cached.items) == 1 {
+		item := cached.items[0]
+		ref := &models.InputFileString{Data: item.fileID}
+		var err error
+		if item.kind == media.KindImage {
+			_, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{
+				ChatID:          msg.Chat.ID,
+				Photo:           ref,
+				Caption:         cached.caption,
+				ParseMode:       models.ParseModeHTML,
+				ReplyParameters: replyParams,
+			})
+		} else {
+			_, err = b.SendVideo(ctx, &tgbot.SendVideoParams{
+				ChatID:            msg.Chat.ID,
+				Video:             ref,
+				Caption:           cached.caption,
+				ParseMode:         models.ParseModeHTML,
+				SupportsStreaming: true,
+				ReplyParameters:   replyParams,
+			})
+		}
+		return err == nil
+	}
+
+	group := make([]models.InputMedia, 0, len(cached.items))
+	for i, item := range cached.items {
+		itemCaption := ""
+		if i == 0 {
+			itemCaption = cached.caption
+		}
+		if item.kind == media.KindImage {
+			group = append(group, &models.InputMediaPhoto{
+				Media:     item.fileID,
+				Caption:   itemCaption,
+				ParseMode: models.ParseModeHTML,
+			})
+		} else {
+			group = append(group, &models.InputMediaVideo{
+				Media:             item.fileID,
+				Caption:           itemCaption,
+				ParseMode:         models.ParseModeHTML,
+				SupportsStreaming: true,
+			})
+		}
+	}
+	if len(group) == 0 {
+		return false
+	}
+	_, err := b.SendMediaGroup(ctx, &tgbot.SendMediaGroupParams{
+		ChatID:          msg.Chat.ID,
+		Media:           group,
+		ReplyParameters: replyParams,
+	})
+	return err == nil
+}
+
+func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Message, item media.MediaItem, caption string, onUpload func(done, total int64)) []cachedFileID {
 	f, err := os.Open(item.LocalPath)
 	if err != nil {
-		return
+		return nil
 	}
 	defer f.Close()
 
@@ -275,8 +388,9 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 	}
 	replyParams := &models.ReplyParameters{MessageID: msg.ID}
 
+	var sent *models.Message
 	if item.Kind == media.KindImage {
-		_, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{
+		sent, err = b.SendPhoto(ctx, &tgbot.SendPhotoParams{
 			ChatID:          msg.Chat.ID,
 			Photo:           upload,
 			Caption:         caption,
@@ -284,7 +398,7 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 			ReplyParameters: replyParams,
 		})
 	} else {
-		_, err = b.SendVideo(ctx, &tgbot.SendVideoParams{
+		sent, err = b.SendVideo(ctx, &tgbot.SendVideoParams{
 			ChatID:            msg.Chat.ID,
 			Video:             upload,
 			Caption:           caption,
@@ -295,10 +409,15 @@ func (r *Runner) sendSingle(ctx context.Context, b *tgbot.Bot, msg *models.Messa
 	}
 	if err != nil {
 		slog.Warn("telegram send failed", "err", err)
+		return nil
 	}
+	if id, ok := extractFileID(sent, item.Kind); ok {
+		return []cachedFileID{id}
+	}
+	return nil
 }
 
-func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Message, items []media.MediaItem, caption string, onUpload func(done, total int64)) {
+func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Message, items []media.MediaItem, caption string, onUpload func(done, total int64)) []cachedFileID {
 	var files []*os.File
 	defer func() {
 		for _, f := range files {
@@ -356,16 +475,31 @@ func (r *Runner) sendGroup(ctx context.Context, b *tgbot.Bot, msg *models.Messag
 		}
 	}
 	if len(group) == 0 {
-		return
+		return nil
 	}
-	_, err := b.SendMediaGroup(ctx, &tgbot.SendMediaGroupParams{
+	sent, err := b.SendMediaGroup(ctx, &tgbot.SendMediaGroupParams{
 		ChatID:          msg.Chat.ID,
 		Media:           group,
 		ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
 	})
 	if err != nil {
 		slog.Warn("telegram sendMediaGroup failed", "err", err)
+		return nil
 	}
+	ids := make([]cachedFileID, 0, len(sent))
+	for i, m := range sent {
+		kind := media.KindVideo
+		if i < len(items) {
+			kind = items[i].Kind
+		}
+		if id, ok := extractFileID(m, kind); ok {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) != len(group) {
+		return nil
+	}
+	return ids
 }
 
 func (r *Runner) reply(ctx context.Context, b *tgbot.Bot, msg *models.Message, text string) {
