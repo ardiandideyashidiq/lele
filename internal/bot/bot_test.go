@@ -102,3 +102,36 @@ func TestParseBangCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLKCommandAndArgs(t *testing.T) {
+	cmd, ok := parseLKCommand("analyze")
+	if !ok || cmd.action != lkActionAnalyze {
+		t.Fatalf("expected analyze, got %+v ok=%v", cmd, ok)
+	}
+	args, produces := buildLKArgs(cmd, "in.img", "out.img")
+	if produces || strings.Join(args, " ") != "in.img --analyze-policies" {
+		t.Fatalf("unexpected analyze args: %v produces=%v", args, produces)
+	}
+
+	cmd, ok = parseLKCommand("sign wrap")
+	if !ok || cmd.action != lkActionSign || cmd.signMode != "wrap" {
+		t.Fatalf("expected sign wrap, got %+v ok=%v", cmd, ok)
+	}
+	args, produces = buildLKArgs(cmd, "in.img", "out.img")
+	if !produces || strings.Join(args, " ") != "in.img --cert-bypass wrap -o out.img" {
+		t.Fatalf("unexpected sign args: %v produces=%v", args, produces)
+	}
+
+	cmd, ok = parseLKCommand("patch fastboot --evil;rm dm_verity")
+	if !ok || cmd.action != lkActionPatch || len(cmd.categories) != 2 {
+		t.Fatalf("expected 2 safe categories, got %+v ok=%v", cmd, ok)
+	}
+	args, produces = buildLKArgs(cmd, "in.img", "out.img")
+	if !produces || strings.Join(args, " ") != "in.img -o out.img --category fastboot --category dm_verity" {
+		t.Fatalf("unexpected patch args: %v produces=%v", args, produces)
+	}
+
+	if _, ok := parseLKCommand("https://x.com/u/status/1"); ok {
+		t.Fatal("URL should not match lkpatcher command")
+	}
+}

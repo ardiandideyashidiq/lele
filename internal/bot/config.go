@@ -20,6 +20,7 @@ type Config struct {
 	MaxLinksPerMessage int
 	MaxConcurrency     int
 	APIURL             string
+	LKPatcherCmd       string
 }
 
 // AllowedChatsPath returns the persistent JSON path for allowed group IDs.
@@ -65,6 +66,11 @@ func ConfigFromEnv() (Config, error) {
 		apiURL = strings.TrimSpace(os.Getenv("TELEGRAM_API_URL"))
 	}
 
+	lkCmd := strings.TrimSpace(os.Getenv("LELE_LKPATCHER_CMD"))
+	if lkCmd == "" {
+		lkCmd = "lkpatcher"
+	}
+
 	return Config{
 		Token:              token,
 		AdminIDs:           parseIDSet(os.Getenv("LELE_ADMIN_IDS")),
@@ -74,6 +80,7 @@ func ConfigFromEnv() (Config, error) {
 		MaxLinksPerMessage: 10,
 		MaxConcurrency:     maxConc,
 		APIURL:             apiURL,
+		LKPatcherCmd:       lkCmd,
 	}, nil
 }
 

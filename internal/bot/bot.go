@@ -126,10 +126,15 @@ func (r *Runner) handleListGroups(ctx context.Context, b *tgbot.Bot, update *mod
 	r.reply(ctx, b, msg, "Allowed groups:\n"+strings.Join(parts, "\n"))
 }
 
-const helpMessageHTML = "<b>lele</b> — social media downloader\n\n" +
-	"<b>Usage:</b>\n" +
+const helpMessageHTML = "<b>lele</b> — social media downloader &amp; LK patcher\n\n" +
+	"<b>Media:</b>\n" +
 	"• <code>! &lt;url&gt;</code> — download media from a link (up to 10 links per message)\n" +
 	"• <code>!</code> or <code>!help</code> — show this help message\n\n" +
+	"<b>LK Patcher</b> (reply to an <code>lk.img</code> or attach with caption):\n" +
+	"• <code>!analyze</code> — analyze security policies\n" +
+	"• <code>!partitions</code> — list partitions in LK image\n" +
+	"• <code>!patch [category...]</code> — patch LK image\n" +
+	"• <code>!sign [override|wrap]</code> — re-sign with cert bypass\n\n" +
 	"<b>Admin commands:</b>\n" +
 	"• <code>!allowgroup [chat_id]</code> — allow this group (or a specific chat ID)\n" +
 	"• <code>!denygroup [chat_id]</code> — remove a group from the allowlist\n" +
@@ -151,10 +156,17 @@ func parseBangCommand(text string) (body string, isHelp bool, ok bool) {
 
 func (r *Runner) handleMessage(ctx context.Context, b *tgbot.Bot, update *models.Update) {
 	msg := update.Message
-	if msg == nil || msg.Text == "" || !r.isChatAuthorized(msg) {
+	if msg == nil || !r.isChatAuthorized(msg) {
 		return
 	}
-	body, isHelp, ok := parseBangCommand(msg.Text)
+	text := msg.Text
+	if text == "" {
+		text = msg.Caption
+	}
+	if text == "" {
+		return
+	}
+	body, isHelp, ok := parseBangCommand(text)
 	if !ok {
 		return
 	}
@@ -165,6 +177,14 @@ func (r *Runner) handleMessage(ctx context.Context, b *tgbot.Bot, update *models
 			ParseMode:       models.ParseModeHTML,
 			ReplyParameters: &models.ReplyParameters{MessageID: msg.ID},
 		})
+		return
+	}
+	if lkCmd, ok := parseLKCommand(body); ok {
+		go func() {
+			r.sem <- struct{}{}
+			defer func() { <-r.sem }()
+			r.handleLKCommand(ctx, b, msg, lkCmd)
+		}()
 		return
 	}
 	urls := ExtractURLs(body, r.cfg.MaxLinksPerMessage)
